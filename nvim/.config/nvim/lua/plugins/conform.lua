@@ -51,13 +51,13 @@ vim.keymap.set("v", "<leader>fs", ":FormatSQLSelection<CR>", { desc = "Format se
 
 return { -- Autoformat
   "stevearc/conform.nvim",
+  event = { "BufWritePre" },
   opts = {
     notify_on_error = false,
-    format_on_save = function(bufnr)
-      return {
-        timeout_ms = 1000,
-      }
-    end,
+    format_on_save = {
+      timeout_ms = 1000,
+      lsp_format = "never",
+    },
     formatters_by_ft = {
       lua = { "stylua" },
       go = { "gofmt", "goimports" },
@@ -65,8 +65,8 @@ return { -- Autoformat
       typescript = { "biome-check", "prettier", stop_after_first = true },
       javascript = { "biome-check", "prettier", stop_after_first = true },
       typescriptreact = { "biome-check", "prettier", stop_after_first = true },
-      svelte = { "prettier" },
-      json = { "biome" },
+      svelte = { "biome-check", "prettier", stop_after_first = true },
+      json = { "biome-check", "biome", stop_after_first = true },
       blade = { "blade-formatter" },
       sql = { "sql_formatter" },
       -- Conform can also run multiple formatters sequentially

@@ -120,22 +120,35 @@ return {
           and client_supports_method(client, vim.lsp.protocol.Methods.textDocument_documentHighlight, event.buf)
         then
           local highlight_augroup = vim.api.nvim_create_augroup("kickstart-lsp-highlight", { clear = false })
-          vim.api.nvim_create_autocmd({ "CursorHold", "CursorHoldI" }, {
+          vim.api.nvim_create_autocmd("CursorHold", {
             buffer = event.buf,
             group = highlight_augroup,
             callback = vim.lsp.buf.document_highlight,
           })
 
+          local clear_refs_timer = nil
           vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
             buffer = event.buf,
             group = highlight_augroup,
-            callback = vim.lsp.buf.clear_references,
+            callback = function()
+              if clear_refs_timer then
+                vim.fn.timer_stop(clear_refs_timer)
+              end
+              clear_refs_timer = vim.fn.timer_start(300, function()
+                vim.lsp.buf.clear_references()
+                clear_refs_timer = nil
+              end)
+            end,
           })
 
           vim.api.nvim_create_autocmd("LspDetach", {
             group = vim.api.nvim_create_augroup("kickstart-lsp-detach", { clear = true }),
             callback = function(event2)
               vim.lsp.buf.clear_references()
+              if clear_refs_timer then
+                vim.fn.timer_stop(clear_refs_timer)
+                clear_refs_timer = nil
+              end
               vim.api.nvim_clear_autocmds({ group = "kickstart-lsp-highlight", buffer = event2.buf })
             end,
           })
@@ -207,21 +220,22 @@ return {
       -- Some languages (like typescript) have entire language plugins that can be useful:
       --    https://github.com/pmizio/typescript-tools.nvim
       --
-      ts_ls = {
-        settings = {
-          implicitProjectConfiguration = {
-            checkJs = true,
-            compilerOptions = {
-              module = "ESNext",
-              target = "ESNext",
-              jsx = "react-jsx",
-              allowJs = true,
-              noUnusedLocals = true,
-              noUnusedParameters = true,
-            },
-          },
-        },
-      },
+      -- ts_ls replaced by typescript-tools.nvim for better performance
+      -- ts_ls = {
+      --   settings = {
+      --     implicitProjectConfiguration = {
+      --       checkJs = true,
+      --       compilerOptions = {
+      --         module = "ESNext",
+      --         target = "ESNext",
+      --         jsx = "react-jsx",
+      --         allowJs = true,
+      --         noUnusedLocals = true,
+      --         noUnusedParameters = true,
+      --       },
+      --     },
+      --   },
+      -- },
       --
 
       lua_ls = {
@@ -256,7 +270,6 @@ return {
     local ensure_installed = vim.tbl_keys(servers or {})
     vim.list_extend(ensure_installed, {
       "stylua", -- Used to format Lua code
-      "ts_ls",
     })
     require("mason-tool-installer").setup({ ensure_installed = ensure_installed })
 

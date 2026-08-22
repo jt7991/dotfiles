@@ -1,6 +1,9 @@
 vim.g.mapleader = " "
 vim.g.maplocalleader = " "
 vim.opt.tabstop = 2
+vim.opt.shiftwidth = 2
+vim.opt.softtabstop = 2
+vim.opt.expandtab = true
 vim.g.loaded_netrw = 1
 vim.g.loaded_netrwPlugin = 1
 vim.opt.swapfile = false
@@ -30,10 +33,10 @@ require("lazy").setup({
   "tpope/vim-abolish",
   "tpope/vim-surround",
   "tpope/vim-repeat",
-  -- Detect tabstop and shiftwidth automatically
-  "tpope/vim-sleuth",
   -- "github/copilot.vim",
   "mbbill/undotree",
+  -- Detect tabstop and shiftwidth automatically
+  "tpope/vim-sleuth",
   "smithbm2316/centerpad.nvim",
   -- Useful plugin to show you pending keybinds.
   { "folke/which-key.nvim", opts = {} },
@@ -96,7 +99,7 @@ vim.o.smartcase = true
 vim.wo.signcolumn = "yes"
 
 -- Decrease update time
-vim.o.updatetime = 250
+vim.o.updatetime = 1000
 vim.o.timeoutlen = 300
 
 -- Set completeopt to have a better completion experience
@@ -177,6 +180,43 @@ vim.api.nvim_create_user_command("TsToZod", require("tsToZod").convert_selected_
 require("interactiveFixConsole")
 
 vim.api.nvim_create_user_command("PrCreate", ":!gh pr create --web", {})
+
+local function get_love_project_dir()
+  local file_dir = vim.fn.expand("%:p:h")
+  local root = vim.fs.find("main.lua", { upward = true, path = file_dir })[1]
+
+  if not root then
+    vim.notify("No main.lua found for Love project", vim.log.levels.ERROR)
+    return nil
+  end
+
+  return vim.fs.dirname(root)
+end
+
+local function open_love_term(cmd)
+  vim.cmd("botright new")
+  vim.cmd("resize 12")
+  vim.bo.buflisted = false
+  vim.fn.termopen(cmd)
+end
+
+vim.api.nvim_create_user_command("LoveRun", function()
+  local project_dir = get_love_project_dir()
+  if not project_dir then
+    return
+  end
+
+  open_love_term({ "love", project_dir })
+end, {})
+
+vim.api.nvim_create_user_command("LoveWatch", function()
+  local project_dir = get_love_project_dir()
+  if not project_dir then
+    return
+  end
+
+  open_love_term({ project_dir .. "/dev-love-watch.sh", project_dir })
+end, {})
 
 require("keymapsPerFileType").setup()
 require("biome").setup()
