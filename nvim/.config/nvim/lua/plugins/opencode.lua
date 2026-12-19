@@ -1,3 +1,6 @@
+-- OpenCode is disabled in favor of pi.nvim.
+-- Remove the block comment markers below to re-enable it.
+--[[
 return {
   "NickvanDyke/opencode.nvim",
   dependencies = {
@@ -8,6 +11,11 @@ return {
     -- Required for `opts.auto_reload`
     vim.opt.autoread = true
 
+    vim.g.opencode_opts = {
+      provider = {
+        enabled = "snacks",
+      },
+    }
     -- Recommended keymaps
     local opencode = require("opencode")
     vim.keymap.set({ "n", "x" }, "<leader>aa", function()
@@ -23,3 +31,6 @@ return {
     end, { expr = true, desc = "Add context to opencode" })
   end,
 }
+--]]
+
+return {}

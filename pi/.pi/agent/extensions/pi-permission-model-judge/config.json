@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/gotgenes/pi-packages/main/packages/pi-permission-model-judge/schemas/model-judge.schema.json",
+  "provider": "openai-codex",
+  "model": "gpt-6.1-sol",
+  "instructions": "Deny only clearly mistyped external paths and explain the corrected location. Defer when uncertain.",
+  "typoPatterns": [],
+  "timeoutMs": 15000,
+  "bashReview": {
+    "minimumAllowConfidence": 0.95
+  }
+}

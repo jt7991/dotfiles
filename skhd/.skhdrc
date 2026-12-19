@@ -70,7 +70,7 @@ ctrl + cmd + shift + alt - b     : open -na "Brave Browser"
 ctrl + cmd + shift + alt - g     : open -na "Github" 
 ctrl + cmd + shift + alt - n     : open -na "Brave Browser" --args --new-window  "https://www.notion.so/finnihealth/Product-Roadmap"
 ctrl + cmd + shift + alt - m     : open -na "Brave Browser" --args --new-window "https://www.gmail.com"
-ctrl + cmd + shift + alt - a     : open -na "Google Gemini"
+ctrl + cmd + shift + alt - a     : open -a "ChatGPT"
 ctrl + cmd + shift + alt - s     : start-apps
 
 

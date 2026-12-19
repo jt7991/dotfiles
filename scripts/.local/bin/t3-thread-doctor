@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Read T3's local projections without changing threads, processes, or settings."""
+
+import argparse
+import collections
+import datetime
+import json
+import pathlib
+import sqlite3
+import sys
+
+
+DEFAULT_PROJECT = "c3b9d7f0-337a-4aa0-98fa-6d012920b73b"
+
+
+def inspect(arguments):
+    database_path = pathlib.Path(arguments.database).expanduser().resolve()
+    connection = sqlite3.connect(database_path.as_uri() + "?mode=ro", uri=True, timeout=2)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only = ON")
+    cutoff = (
+        datetime.datetime.now(datetime.timezone.utc)
+        - datetime.timedelta(hours=arguments.since_hours)
+    ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    scope_column = "thread_id" if arguments.thread else "project_id"
+    scope_value = arguments.thread or arguments.project
+    threads = connection.execute(
+        f"SELECT thread_id, title, deleted_at FROM orchestration_v2_projection_threads "
+        f"WHERE {scope_column} = ?",
+        (scope_value,),
+    ).fetchall()
+    if not threads:
+        raise ValueError("No matching T3 project or thread was found.")
+    thread_ids = [thread["thread_id"] for thread in threads]
+    placeholders = ",".join("?" for _ in thread_ids)
+    titles = {thread["thread_id"]: thread["title"] for thread in threads}
+
+    active_runs = [
+        {
+            "thread_id": row["thread_id"],
+            "title": titles[row["thread_id"]],
+            "run_id": row["run_id"],
+            "status": row["status"],
+            "requested_at": row["requested_at"],
+        }
+        for row in connection.execute(
+            f"SELECT thread_id, run_id, status, requested_at "
+            f"FROM orchestration_v2_projection_runs WHERE thread_id IN ({placeholders}) "
+            "AND status IN ('running', 'queued', 'waiting') ORDER BY requested_at DESC",
+            thread_ids,
+        )
+    ]
+    unresolved = [
+        dict(row)
+        for row in connection.execute(
+            f"SELECT thread_id, runtime_request_id, kind, status, created_at "
+            f"FROM orchestration_v2_projection_runtime_requests "
+            f"WHERE thread_id IN ({placeholders}) "
+            "AND status NOT IN ('resolved', 'cancelled', 'failed', 'completed', 'expired') "
+            "ORDER BY created_at DESC",
+            thread_ids,
+        )
+    ]
+    lifecycle_failures = []
+    failure_kinds = (
+        "provider.turn.start.failed",
+        "provider.turn.interrupt.failed",
+        "provider.user-input.respond.failed",
+    )
+    for row in connection.execute(
+        f"SELECT thread_id, activity_id, kind, created_at, payload_json "
+        f"FROM projection_thread_activities WHERE thread_id IN ({placeholders}) "
+        "AND kind IN (?, ?, ?) ORDER BY created_at DESC",
+        [*thread_ids, *failure_kinds],
+    ):
+        detail = row["payload_json"].lower()
+        if "active writer" in detail:
+            classification = "active_writer"
+        elif "stale pending user-input request" in detail:
+            classification = "stale_user_input_callback"
+        elif "database is locked" in detail:
+            classification = "database_locked"
+        else:
+            classification = "other_lifecycle_failure"
+        lifecycle_failures.append(
+            {
+                "thread_id": row["thread_id"],
+                "activity_id": row["activity_id"],
+                "kind": row["kind"],
+                "classification": classification,
+                "created_at": row["created_at"],
+            }
+        )
+    recent_failures = [item for item in lifecycle_failures if item["created_at"] >= cutoff]
+    recent_provider_errors = []
+    for row in connection.execute(
+        f"SELECT thread_id, turn_item_id, status, updated_at, payload_json "
+        f"FROM orchestration_v2_projection_turn_items "
+        f"WHERE thread_id IN ({placeholders}) AND type = 'error' AND updated_at >= ? "
+        "ORDER BY updated_at DESC",
+        [*thread_ids, cutoff],
+    ):
+        failure = json.loads(row["payload_json"]).get("failure", {})
+        recent_provider_errors.append(
+            {
+                "thread_id": row["thread_id"],
+                "turn_item_id": row["turn_item_id"],
+                "status": row["status"],
+                "updated_at": row["updated_at"],
+                "failure_class": failure.get("class"),
+                "failure_code": failure.get("code"),
+            }
+        )
+    sessions = []
+    for row in connection.execute(
+        "SELECT DISTINCT session.provider_session_id, session.status, session.updated_at, "
+        "session.payload_json FROM orchestration_v2_projection_provider_sessions session "
+        "JOIN orchestration_v2_projection_provider_threads provider_thread "
+        "ON session.provider_session_id = provider_thread.provider_session_id "
+        f"WHERE provider_thread.thread_id IN ({placeholders})",
+        thread_ids,
+    ):
+        payload = json.loads(row["payload_json"])
+        sessions.append(
+            {
+                "provider_session_id": row["provider_session_id"],
+                "status": row["status"],
+                "updated_at": row["updated_at"],
+                "has_recorded_error": payload.get("lastError") is not None,
+            }
+        )
+    connection.close()
+    recent_classes = {item["classification"] for item in recent_failures}
+    recovery = []
+    if "active_writer" in recent_classes:
+        recovery.append(
+            "Inspect the exact owning thread. Let live work finish, or use Stop in that "
+            "thread only if it is abandoned. Retry once. Avoid opening the same native "
+            "conversation in multiple clients. Persistent ownership errors require "
+            "provider/T3 lifecycle recovery; this tool does not remove locks or kill processes."
+        )
+    if "stale_user_input_callback" in recent_classes:
+        recovery.append(
+            "The old question callback cannot be restored by retrying it. Send the answer "
+            "as a normal message in the same thread and resume the turn. Preserve the "
+            "answer in the message rather than repeatedly submitting the stale form."
+        )
+    if "database_locked" in recent_classes:
+        recovery.append(
+            "Check for duplicate T3 server instances before retrying. Do not edit the "
+            "database or remove SQLite WAL/SHM files. Any app restart must account for "
+            "other active threads and background processes."
+        )
+    return {
+        "read_only": True,
+        "scope": {scope_column: scope_value, "thread_count": len(threads)},
+        "recent_since_utc": cutoff,
+        "active_runs": active_runs,
+        "unresolved_runtime_requests": unresolved,
+        "provider_sessions": sessions,
+        "recent_lifecycle_failures": recent_failures,
+        "recent_provider_error_items": recent_provider_errors,
+        "historical_lifecycle_failure_counts": dict(
+            collections.Counter(item["classification"] for item in lifecycle_failures)
+        ),
+        "historical_counts_by_event_kind": dict(
+            collections.Counter(item["kind"] for item in lifecycle_failures)
+        ),
+        "latest_recorded_lifecycle_failure": lifecycle_failures[0] if lifecycle_failures else None,
+        "scoped_recovery_guidance": recovery,
+        "limitations": [
+            "Recorded projections are evidence, not a live native writer-lock inspection.",
+            "An active run or open question can be legitimate and is not classified as stuck.",
+            "Legacy failure counts can include soft-deleted threads. Provider error items "
+            "are reported separately; tool failures are outside this command's scope.",
+            "No settings, database records, locks, processes, or threads are changed.",
+        ],
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--thread", help="Inspect one exact T3 thread ID.")
+    parser.add_argument("--project", default=DEFAULT_PROJECT, help="Project ID; defaults to Finni.")
+    parser.add_argument("--since-hours", type=float, default=24, help="Recent-error window; default 24.")
+    parser.add_argument(
+        "--database",
+        default="~/.t3/userdata/statev2.sqlite",
+        help="Read-only SQLite projection database.",
+    )
+    arguments = parser.parse_args()
+    if arguments.since_hours <= 0:
+        parser.error("--since-hours must be positive")
+    try:
+        result = inspect(arguments)
+    except (sqlite3.Error, ValueError, OSError) as error:
+        print(json.dumps({"read_only": True, "error": str(error)}), file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

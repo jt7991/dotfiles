@@ -123,7 +123,10 @@ return {
           vim.api.nvim_create_autocmd("CursorHold", {
             buffer = event.buf,
             group = highlight_augroup,
-            callback = vim.lsp.buf.document_highlight,
+            callback = function()
+              vim.lsp.buf.clear_references()
+              vim.lsp.buf.document_highlight()
+            end,
           })
 
           local clear_refs_timer = nil
@@ -195,6 +198,7 @@ return {
       },
     })
 
+
     -- LSP servers and clients are able to communicate to each other what features they support.
     --  By default, Neovim doesn't support everything that is in the LSP specification.
     --  When you add blink.cmp, luasnip, etc. Neovim now has *more* capabilities.
@@ -217,26 +221,7 @@ return {
       -- rust_analyzer = {},
       -- ... etc. See `:help lspconfig-all` for a list of all the pre-configured LSPs
       --
-      -- Some languages (like typescript) have entire language plugins that can be useful:
-      --    https://github.com/pmizio/typescript-tools.nvim
-      --
-      -- ts_ls replaced by typescript-tools.nvim for better performance
-      -- ts_ls = {
-      --   settings = {
-      --     implicitProjectConfiguration = {
-      --       checkJs = true,
-      --       compilerOptions = {
-      --         module = "ESNext",
-      --         target = "ESNext",
-      --         jsx = "react-jsx",
-      --         allowJs = true,
-      --         noUnusedLocals = true,
-      --         noUnusedParameters = true,
-      --       },
-      --     },
-      --   },
-      -- },
-      --
+      -- TypeScript uses Mason's stable TS 7 Go binary, independent of project dependencies.
 
       lua_ls = {
         -- cmd = { ... },
@@ -254,6 +239,12 @@ return {
       },
     }
 
+    vim.lsp.config("tsgo", {
+      capabilities = capabilities,
+      cmd = { vim.fn.stdpath("data") .. "/mason/bin/tsc", "--lsp", "--stdio" },
+    })
+    vim.lsp.enable("tsgo")
+
     -- Ensure the servers and tools above are installed
     --
     -- To check the current status of installed tools and/or manually install
@@ -270,13 +261,14 @@ return {
     local ensure_installed = vim.tbl_keys(servers or {})
     vim.list_extend(ensure_installed, {
       "stylua", -- Used to format Lua code
+      "tsc", -- Stable TypeScript 7 compiler and Go-based language server
     })
     require("mason-tool-installer").setup({ ensure_installed = ensure_installed })
 
     require("mason-lspconfig").setup({
       ensure_installed = {}, -- explicitly set to an empty table (Kickstart populates installs via mason-tool-installer)
       automatic_installation = false,
-      automatic_enable = true,
+      automatic_enable = { exclude = { "pyright", "ts_ls", "tsc", "tsgo" } },
       handlers = {
         function(server_name)
           local server = servers[server_name] or {}

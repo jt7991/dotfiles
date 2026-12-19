@@ -1,0 +1,20 @@
+{
+  "overrides": {
+    "code-review": false,
+    "code-review-helper": false,
+    "code-tour": false,
+    "find-skills": false,
+    "finni-ui-prototype": false,
+    "github-pr": false,
+    "grill-me": false,
+    "oncall": false,
+    "oncall-triage": false,
+    "prototype": false,
+    "research": false,
+    "resolving-merge-conflicts": false,
+    "session-handoff-doc": false,
+    "session-pickup-doc": false,
+    "show-me": false,
+    "tdd": false
+  }
+}

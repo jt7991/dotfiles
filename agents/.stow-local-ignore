@@ -1,0 +1,6 @@
+# Keep README files stowable; exclude local dependencies and runtime output.
+^node_modules$
+^logs$
+^\.git$
+^\.DS_Store$
+^\.stow-local-ignore$

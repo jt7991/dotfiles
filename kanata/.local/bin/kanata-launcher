@@ -1,0 +1,12 @@
+#!/bin/sh
+
+virtual_hid_daemon="/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"
+
+if ! pgrep -f "$virtual_hid_daemon" >/dev/null; then
+  "$virtual_hid_daemon" >/tmp/karabiner-virtual-hid.stdout.log 2>&1 &
+  sleep 1
+fi
+
+exec /opt/homebrew/opt/kanata/bin/kanata \
+  --no-wait \
+  --cfg /Users/jacobtraunero/.config/kanata.kbd

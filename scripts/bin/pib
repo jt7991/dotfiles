@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+PROVIDER="${PIB_PROVIDER:-openai-codex}"
+MODEL="${PIB_MODEL:-gpt-6.1-sol}"
+LOG_DIR="${PIB_LOG_DIR:-$HOME/.local/share/pib}"
+
+usage() {
+  cat <<'EOF'
+Usage: pib [--off|--minimal|--low|--medium|--high|--xhigh|--max] [--session] [--here] <prompt...>
+
+Inside Herdr, runs Pi in a dedicated unfocused tab that is reused per workspace.
+Concurrent tasks use separate panes within that tab.
+Use --session to open a persistent interactive Pi session in a new unfocused pane.
+Use --here to open a persistent interactive Pi session in a focused right split.
+Elsewhere, runs it detached.
+Defaults to GPT-6.1 Sol; thinking defaults to your Pi settings.
+Use a thinking flag to override the level for the launched task/session.
+
+Environment overrides:
+  PIB_PROVIDER      Default: openai-codex
+  PIB_MODEL         Default: gpt-6.1-sol
+  PIB_LOG_DIR        Default: ~/.local/share/pib
+
+Examples:
+  pib "Summarize the changes in this branch"
+  pib --xhigh "Fix the failing test"
+  pib --session "Investigate the failing tests"
+  pib --here "Summarize the changes in this branch"
+  pib --high --session --here "Work through this refactor"
+EOF
+}
+
+notify() {
+  local title="$1"
+  local message="$2"
+
+  osascript - "$title" "$message" >/dev/null 2>&1 <<'APPLESCRIPT' &
+on run arguments
+  display notification (item 2 of arguments) with title (item 1 of arguments)
+end run
+APPLESCRIPT
+}
+
+run_in_herdr() {
+  local provider="$1"
+  local model="$2"
+  local working_directory="$3"
+  local log_file="$4"
+  local prompt="$5"
+  local session_mode="$6"
+  local here_mode="$7"
+  local context_session="$8"
+  local tab_label="pib"
+  local tabs_output tab_id panes_output pane_ids pane_id candidate_pane_id process_output is_busy command
+
+  if [[ "$here_mode" == "true" ]]; then
+    local split_output
+    split_output="$(herdr pane split "$HERDR_PANE_ID" --direction right --ratio 0.5 --cwd "$working_directory" --focus)"
+    pane_id="$(printf '%s\n' "$split_output" | jq -r '.result.pane.pane_id')"
+    if [[ -z "$pane_id" || "$pane_id" == "null" ]]; then
+      echo "pib: could not split the current Herdr tab: $split_output" >&2
+      exit 1
+    fi
+  else
+    tabs_output="$(herdr tab list --workspace "$HERDR_WORKSPACE_ID")"
+  tab_id="$(printf '%s\n' "$tabs_output" | jq -r '
+    ([.result.tabs[] | select((.label | sub("^\\[[0-9]+\\] "; "")) == "pib")][0].tab_id) //
+    ([.result.tabs[] | select((.label | sub("^\\[[0-9]+\\] "; "")) | test("^Pi: astra$"))][0].tab_id) //
+    empty
+  ')"
+
+  if [[ -n "$tab_id" ]]; then
+    panes_output="$(herdr pane list --workspace "$HERDR_WORKSPACE_ID")"
+    pane_ids="$(printf '%s\n' "$panes_output" | jq -r --arg tab_id "$tab_id" '.result.panes[] | select(.tab_id == $tab_id) | .pane_id')"
+    if [[ -z "$pane_ids" ]]; then
+      echo "pib: could not find the pane for Herdr tab $tab_id" >&2
+      exit 1
+    fi
+
+    herdr tab rename "$tab_id" "$tab_label" >/dev/null
+
+    if [[ "$session_mode" == "false" ]]; then
+      while IFS= read -r candidate_pane_id; do
+        process_output="$(herdr pane process-info --pane "$candidate_pane_id")"
+        is_busy="$(printf '%s\n' "$process_output" | jq -r '.result.process_info as $info | any($info.foreground_processes[]?; .pid != $info.shell_pid)')"
+        if [[ "$is_busy" == "false" ]]; then
+          pane_id="$candidate_pane_id"
+          break
+        fi
+      done <<< "$pane_ids"
+    fi
+
+    if [[ -z "${pane_id:-}" ]]; then
+      local split_output split_source_pane_id
+      split_source_pane_id="${pane_ids%%$'\n'*}"
+      split_output="$(herdr pane split "$split_source_pane_id" --direction right --ratio 0.5 --cwd "$working_directory" --no-focus)"
+      pane_id="$(printf '%s\n' "$split_output" | jq -r '.result.pane.pane_id')"
+      if [[ -z "$pane_id" || "$pane_id" == "null" ]]; then
+        echo "pib: could not add a pane to Herdr tab $tab_id: $split_output" >&2
+        exit 1
+      fi
+    fi
+  else
+    local tab_output
+    tab_output="$(herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$working_directory" --label "$tab_label" --no-focus)"
+    pane_id="$(printf '%s\n' "$tab_output" | jq -r '.result.root_pane.pane_id')"
+    if [[ -z "$pane_id" || "$pane_id" == "null" ]]; then
+      echo "pib: could not create Herdr tab: $tab_output" >&2
+      exit 1
+    fi
+  fi
+
+  fi
+
+  if [[ "$session_mode" == "true" ]]; then
+    herdr pane rename "$pane_id" "Pi session: ${model#gpt-6.1-}" >/dev/null
+    printf -v command '%q ' "$0" --session-worker "$provider" "$model" "$working_directory" "$prompt" "$context_session"
+  else
+    printf -v command '%q ' "$0" --herdr-worker "$provider" "$model" "$working_directory" "$log_file" "$tab_label" "$prompt" "$context_session"
+  fi
+  herdr pane run "$pane_id" "$command" >/dev/null
+
+  if [[ "$session_mode" == "true" ]]; then
+    if [[ "$here_mode" == "true" ]]; then
+      echo "Opened a $provider/$model session in the current Herdr tab"
+    else
+      echo "Opened a $provider/$model session in a new pane in workspace tab \"$tab_label\""
+    fi
+  else
+    if [[ "$here_mode" == "true" ]]; then
+      echo "Started Pi with $provider/$model in the current Herdr tab"
+    else
+      echo "Started Pi with $provider/$model in workspace tab \"$tab_label\""
+    fi
+    echo "Log: $log_file"
+  fi
+}
+
+run_session_worker() {
+  local provider="$1"
+  local model="$2"
+  local working_directory="$3"
+  local prompt="$4"
+  local context_session="$5"
+  local pi_args=(--provider "$provider" --model "$model")
+
+  if [[ -n "$context_session" ]]; then
+    pi_args+=(--fork "$context_session")
+  fi
+
+  cd "$working_directory"
+  exec pi "${pi_args[@]}" "$prompt"
+}
+
+run_herdr_worker() {
+  local provider="$1"
+  local model="$2"
+  local working_directory="$3"
+  local log_file="$4"
+  local tab_label="$5"
+  local prompt="$6"
+  local context_session="$7"
+  local pi_args=(--provider "$provider" --model "$model" --print)
+  local status output task_summary title body sound completion
+
+  if [[ -n "$context_session" ]]; then
+    pi_args+=(--fork "$context_session")
+  else
+    pi_args+=(--no-session)
+  fi
+
+  cd "$working_directory"
+  set +e
+  pi "${pi_args[@]}" "$prompt" 2>&1 | tee "$log_file"
+  status=${PIPESTATUS[0]}
+  set -e
+
+  output="$(tail -c 1000 "$log_file")"
+  if [[ -z "$output" ]]; then
+    output="Pi exited without output."
+  fi
+  task_summary="${prompt:0:300}"
+
+  if [[ "$status" -eq 0 ]]; then
+    title="Pi completed: $model"
+    completion="Completed successfully."
+    sound="done"
+  else
+    title="Pi failed: $model"
+    completion="Failed with exit status $status."
+    sound="request"
+  fi
+
+  printf -v body '%s\n\nModel: %s/%s\nDirectory: %s\nTask: %s\n\nFinal output:\n%s\n\nFull output: Herdr tab "%s"\nLog: %s' \
+    "$completion" "$provider" "$model" "$working_directory" "$task_summary" "$output" "$tab_label" "$log_file"
+  herdr notification show "$title" --body "$body" --position top-right --sound "$sound"
+}
+
+run_worker() {
+  local provider="$1"
+  local model="$2"
+  local working_directory="$3"
+  local log_file="$4"
+  local prompt="$5"
+  local context_session="$6"
+  local pi_args=(--provider "$provider" --model "$model" --print)
+  local status output title
+
+  if [[ -n "$context_session" ]]; then
+    pi_args+=(--fork "$context_session")
+  else
+    pi_args+=(--no-session)
+  fi
+
+  cd "$working_directory"
+  set +e
+  pi "${pi_args[@]}" "$prompt" >"$log_file" 2>&1
+  status=$?
+  set -e
+
+  output="$(tail -c 1500 "$log_file")"
+  if [[ -z "$output" ]]; then
+    output="Pi exited without output. Log: $log_file"
+  fi
+
+  if [[ "$status" -eq 0 ]]; then
+    title="Pi finished ($model)"
+  else
+    title="Pi failed ($model, exit $status)"
+  fi
+
+  notify "$title" "$output"
+}
+
+main() {
+  if [[ "${1:-}" == "--worker" ]]; then
+    shift
+    run_worker "$@"
+    return
+  fi
+
+  if [[ "${1:-}" == "--herdr-worker" ]]; then
+    shift
+    run_herdr_worker "$@"
+    return
+  fi
+
+  if [[ "${1:-}" == "--session-worker" ]]; then
+    shift
+    run_session_worker "$@"
+    return
+  fi
+
+  local provider="$PROVIDER"
+  local model="$MODEL"
+  local session_mode="false"
+  local here_mode="false"
+  local context_session=""
+  local prompt_parts=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --off | --minimal | --low | --medium | --high | --xhigh | --max)
+        model="$MODEL:${1#--}"
+        ;;
+      --better)
+        model="$MODEL:high"
+        ;;
+      --session)
+        session_mode="true"
+        ;;
+      --here)
+        here_mode="true"
+        session_mode="true"
+        ;;
+      --context-session)
+        if [[ $# -lt 2 ]]; then
+          echo "pib: --context-session requires a session path" >&2
+          exit 1
+        fi
+        context_session="$2"
+        shift
+        ;;
+      -h | --help)
+        usage
+        return
+        ;;
+      --)
+        shift
+        prompt_parts+=("$@")
+        break
+        ;;
+      --*)
+        echo "pib: unknown option: $1" >&2
+        exit 1
+        ;;
+      *)
+        prompt_parts+=("$1")
+        ;;
+    esac
+    shift
+  done
+
+  if [[ "${#prompt_parts[@]}" -eq 0 ]]; then
+    usage >&2
+    exit 1
+  fi
+
+  local prompt="${prompt_parts[*]}"
+  local timestamp log_file
+  timestamp="$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$LOG_DIR"
+  log_file="$LOG_DIR/$timestamp-$$.log"
+
+  if [[ -n "${HERDR_PANE_ID:-}" && -n "${HERDR_WORKSPACE_ID:-}" ]]; then
+    run_in_herdr "$provider" "$model" "$PWD" "$log_file" "$prompt" "$session_mode" "$here_mode" "$context_session"
+    return
+  fi
+
+  if [[ "$here_mode" == "true" ]]; then
+    echo "pib: --here requires running inside Herdr" >&2
+    exit 1
+  fi
+
+  if [[ "$session_mode" == "true" ]]; then
+    echo "pib: --session requires running inside Herdr" >&2
+    exit 1
+  fi
+
+  nohup "$0" --worker "$provider" "$model" "$PWD" "$log_file" "$prompt" "$context_session" </dev/null >/dev/null 2>&1 &
+  local worker_pid=$!
+
+  echo "Started Pi with $provider/$model (PID $worker_pid)"
+  echo "Log: $log_file"
+}
+
+main "$@"

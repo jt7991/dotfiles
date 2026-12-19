@@ -1,0 +1,1777 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SOURCE_ROOT="${FIN_SOURCE_ROOT:-$HOME/finni}"
+WORKTREE_PARENT="${FIN_WORKTREE_PARENT:-$HOME/worktrees/finni}"
+LINK_NODE_MODULES="$SOURCE_ROOT/packages/.worktree-tools/link-node-modules.sh"
+STATE_DIR="${FIN_STATE_DIR:-$HOME/.local/share/fin}"
+PORT_START="${FIN_PORT_START:-8200}"
+PORT_BLOCK_SIZE="${FIN_PORT_BLOCK_SIZE:-100}"
+AI_BRANCH_PREFIX="${FIN_AI_BRANCH_PREFIX:-jacob}"
+AI_BRANCH_TITLE_PROVIDER="${FIN_AI_BRANCH_TITLE_PROVIDER:-openai-codex}"
+AI_BRANCH_TITLE_MODEL="${FIN_AI_BRANCH_TITLE_MODEL:-gpt-6.1-sol}"
+
+KNOWN_ENV_FILES=(
+  "packages/backend/.env/.env.local"
+  "packages/backend/.env/.env.local.dev"
+  "packages/mission-control/.env/.env.local"
+  "packages/fotivity/.env/.env.local"
+  "packages/den/.env/.env.local"
+  "packages/parent-portal/.env/.env.local"
+)
+
+PROD_ENV_FILES=(
+  "packages/backend/.env/.env.local.prod"
+)
+
+usage() {
+  cat <<'EOF'
+Usage: fin <command> [args]
+
+Commands:
+  here                 Show current Finni repo/worktree context
+  doctor [root]        Check whether a Finni checkout is ready to use
+  env [root]           Symlink known local env files from ~/finni
+  link prod [root]     Symlink backend .env.local.prod from ~/finni
+  prep [root]          Link node_modules from ~/finni, or install if needed
+  deps [root]          Build shared workspace dependencies
+  ports [root]         Show or assign stable ports for a checkout
+  open [--print] <mc|mission-control|den|fotivity|parent-portal|messenger> [root]
+                       Open a Herdr workspace for a dev stack
+  start [--print] [--prod] [--skip-typecheck] <shared|backend|mc|mission-control|den|orbit|fotivity|parent-portal|messenger> [root]
+                       Start one dev/prod process using the checkout's stable ports
+                       --skip-typecheck starts backend previews without the startup typecheck
+  wt [branch] [--base <ref>] [--dry-run]
+                       Select a worktree when no branch is passed; otherwise create/switch under ~/worktrees/finni
+  rm|remove|delete [--force] [--dry-run] [branch|root]
+                       Remove a Finni worktree and its fin state; leaves the branch intact
+  kms                  Remove the current clean worktree and close its Herdr workspace; keeps the branch
+  ws|workspace [--prepare] [--print] [--dry-run] [--base <ref>] [branch|root]
+                       Open a simple Herdr workspace; creates/switches worktree when branch is new
+  ai [--no-pi] [--branch <branch>] [--base <ref>] [--title <title>] [--dry-run] [task text...]
+                       Create/switch a worktree and open Herdr with pi on the task; default branch is jacob/<pi-generated-title>
+
+Worktree creation links env files only. Run fin prep and fin deps when needed.
+
+Environment overrides:
+  FIN_SOURCE_ROOT            Primary checkout, defaults to ~/finni
+  FIN_WORKTREE_PARENT        Worktree parent, defaults to ~/worktrees/finni
+  FIN_AI_BRANCH_PREFIX         AI branch prefix, defaults to jacob
+  FIN_AI_BRANCH_TITLE_PROVIDER Pi provider for AI branch titles, defaults to openai-codex
+  FIN_AI_BRANCH_TITLE_MODEL    Pi model for AI branch titles, defaults to gpt-6.1-sol
+EOF
+}
+
+die() {
+  echo "fin: $*" >&2
+  exit 1
+}
+
+repo_root() {
+  git rev-parse --show-toplevel 2>/dev/null || true
+}
+
+require_dir() {
+  local path="$1"
+  local label="$2"
+
+  [[ -d "$path" ]] || die "$label does not exist: $path"
+}
+
+require_finni_checkout() {
+  local root="$1"
+
+  require_dir "$root" "Checkout"
+  [[ -d "$root/packages/backend" ]] || die "not a Finni checkout: $root"
+  [[ -f "$root/package.json" ]] || die "missing package.json in: $root"
+}
+
+quote() {
+  printf '%q' "$1"
+}
+
+find_executable() {
+  local executable="$1"
+  local fallback="$2"
+
+  if command -v "$executable" >/dev/null 2>&1; then
+    command -v "$executable"
+  elif [[ -x "$fallback" ]]; then
+    echo "$fallback"
+  else
+    die "missing executable: $executable"
+  fi
+}
+
+pnpm_bin() {
+  find_executable pnpm "$HOME/.nvm/versions/node/v20.18.0/bin/pnpm"
+}
+
+herdr_bin() {
+  find_executable herdr "$HOME/.local/bin/herdr"
+}
+
+pi_bin() {
+  find_executable pi "$HOME/.nvm/versions/node/v20.18.0/bin/pi"
+}
+
+with_node_path() {
+  local executable="$1"
+  shift
+  PATH="$(dirname "$executable"):$PATH" "$@"
+}
+
+target_root_or_current() {
+  local target="${1:-}"
+
+  if [[ -n "$target" ]]; then
+    cd "$target" >/dev/null 2>&1 && pwd -P
+    return
+  fi
+
+  local root
+  root="$(repo_root)"
+  [[ -n "$root" ]] || die "not inside a git checkout; pass a root path"
+  echo "$root"
+}
+
+safe_worktree_name() {
+  local name="$1"
+  name="${name#refs/heads/}"
+  name="${name#origin/}"
+  name="${name//\//-}"
+  echo "$name"
+}
+
+join_args() {
+  local joined=""
+  local part
+
+  for part in "$@"; do
+    if [[ -z "$joined" ]]; then
+      joined="$part"
+    else
+      joined="$joined $part"
+    fi
+  done
+
+  echo "$joined"
+}
+
+slugify_branch_component() {
+  local value="$1"
+  value="$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//; s/-+/-/g')"
+  value="${value:0:72}"
+  value="${value%-}"
+
+  if [[ -z "$value" ]]; then
+    value="task"
+  fi
+
+  echo "$value"
+}
+
+short_title() {
+  local title="$1"
+
+  if [[ "${#title}" -gt 80 ]]; then
+    echo "${title:0:77}..."
+  else
+    echo "$title"
+  fi
+}
+
+state_name_for_root() {
+  local root="$1"
+  # Port assignments belong to the checkout directory, not the branch currently
+  # checked out there. Stacking or switching branches must not move a running app.
+  safe_worktree_name "$(basename "$root")"
+}
+
+state_file_for_root() {
+  local root="$1"
+  local state_name
+  state_name="$(state_name_for_root "$root")"
+  echo "$STATE_DIR/worktrees/$state_name.env"
+}
+
+used_port_bases() {
+  local state_file
+  shopt -s nullglob
+  for state_file in "$STATE_DIR"/worktrees/*.env; do
+    # shellcheck disable=SC1090
+    source "$state_file"
+    if [[ -n "${PORT_BASE:-}" ]]; then
+      echo "$PORT_BASE"
+    fi
+  done
+  shopt -u nullglob
+}
+
+next_port_base() {
+  local candidate="$PORT_START"
+  local used
+
+  while true; do
+    local is_used="false"
+    while IFS= read -r used; do
+      if [[ "$used" == "$candidate" ]]; then
+        is_used="true"
+        break
+      fi
+    done < <(used_port_bases)
+
+    if [[ "$is_used" == "false" ]]; then
+      echo "$candidate"
+      return
+    fi
+
+    candidate=$((candidate + PORT_BLOCK_SIZE))
+  done
+}
+
+ensure_ports() {
+  local root="$1"
+  local state_file state_name port_base
+  state_file="$(state_file_for_root "$root")"
+  state_name="$(state_name_for_root "$root")"
+
+  mkdir -p "$(dirname "$state_file")"
+
+  if [[ -f "$state_file" ]]; then
+    # shellcheck disable=SC1090
+    source "$state_file"
+    if [[ -n "${PORT_BASE:-}" ]]; then
+      return
+    fi
+  fi
+
+  port_base="$(next_port_base)"
+  cat > "$state_file" <<EOF
+ROOT=$(quote "$root")
+NAME=$(quote "$state_name")
+PORT_BASE=$port_base
+BACKEND_PORT=$((port_base + 0))
+FRONTEND_PORT=$((port_base + 1))
+MISSION_CONTROL_PORT=$((port_base + 1))
+DEN_PORT=$((port_base + 2))
+ORBIT_PORT=$((port_base + 3))
+FOTIVITY_PORT=$((port_base + 4))
+PARENT_PORTAL_PORT=$((port_base + 5))
+MESSENGER_PORT=$((port_base + 6))
+EOF
+}
+
+load_ports() {
+  local root="$1"
+  local state_file
+  ensure_ports "$root"
+  state_file="$(state_file_for_root "$root")"
+  # shellcheck disable=SC1090
+  source "$state_file"
+
+  BACKEND_PORT="${BACKEND_PORT:-$((PORT_BASE + 0))}"
+  MISSION_CONTROL_PORT="${MISSION_CONTROL_PORT:-${FRONTEND_PORT:-$((PORT_BASE + 1))}}"
+  DEN_PORT="${DEN_PORT:-$((PORT_BASE + 2))}"
+  ORBIT_PORT="${ORBIT_PORT:-$((PORT_BASE + 3))}"
+  FOTIVITY_PORT="${FOTIVITY_PORT:-$((PORT_BASE + 4))}"
+  PARENT_PORTAL_PORT="${PARENT_PORTAL_PORT:-$((PORT_BASE + 5))}"
+  MESSENGER_PORT="${MESSENGER_PORT:-$((PORT_BASE + 6))}"
+}
+
+current_package() {
+  local root="$1"
+  local cwd
+  cwd="$(pwd -P)"
+
+  case "$cwd" in
+    "$root"/packages/*)
+      local rest="${cwd#"$root"/packages/}"
+      echo "${rest%%/*}"
+      ;;
+    *)
+      echo ""
+      ;;
+  esac
+}
+
+cmd_here() {
+  local root
+  root="$(repo_root)"
+  [[ -n "$root" ]] || die "not inside a git checkout"
+
+  local branch package
+  branch="$(git -C "$root" branch --show-current 2>/dev/null || true)"
+  package="$(current_package "$root")"
+
+  echo "repo: $root"
+  echo "branch: ${branch:-detached}"
+  if [[ -n "$package" ]]; then
+    echo "package: $package"
+  fi
+  case "$root" in
+    "$WORKTREE_PARENT"/*)
+      echo "worktree: yes"
+      ;;
+    *)
+      echo "worktree: no"
+      ;;
+  esac
+}
+
+cmd_env() {
+  local target_root
+  target_root="$(target_root_or_current "${1:-}")"
+  require_finni_checkout "$SOURCE_ROOT"
+  require_finni_checkout "$target_root"
+
+  local linked_count=0
+  local skipped_count=0
+
+  for relative_path in "${KNOWN_ENV_FILES[@]}"; do
+    local source_path="$SOURCE_ROOT/$relative_path"
+    local target_path="$target_root/$relative_path"
+
+    if [[ ! -e "$source_path" ]]; then
+      continue
+    fi
+
+    mkdir -p "$(dirname "$target_path")"
+
+    if [[ -L "$target_path" ]]; then
+      if [[ "$(readlink "$target_path")" == "$source_path" ]]; then
+        skipped_count=$((skipped_count + 1))
+        continue
+      fi
+      echo "skip: existing symlink points elsewhere: $target_path" >&2
+      skipped_count=$((skipped_count + 1))
+      continue
+    fi
+
+    if [[ -e "$target_path" ]]; then
+      echo "skip: existing env file is not a symlink: $target_path" >&2
+      skipped_count=$((skipped_count + 1))
+      continue
+    fi
+
+    ln -s "$source_path" "$target_path"
+    linked_count=$((linked_count + 1))
+  done
+
+  echo "Linked $linked_count env files into $target_root"
+  echo "Skipped $skipped_count existing env files"
+}
+
+cmd_link_prod() {
+  local target_root_arg=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h | --help)
+        echo "Usage: fin link prod [root]"
+        return
+        ;;
+      *)
+        if [[ -z "$target_root_arg" ]]; then
+          target_root_arg="$1"
+        else
+          die "unexpected argument: $1"
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  local target_root source_root
+  target_root="$(target_root_or_current "$target_root_arg")"
+  require_finni_checkout "$SOURCE_ROOT"
+  require_finni_checkout "$target_root"
+  source_root="$(cd "$SOURCE_ROOT" >/dev/null 2>&1 && pwd -P)"
+
+  if [[ "$target_root" == "$source_root" ]]; then
+    echo "Source checkout already owns prod env files: $target_root"
+    return
+  fi
+
+  local linked_count=0
+  local skipped_count=0
+  local backed_up_count=0
+
+  for relative_path in "${PROD_ENV_FILES[@]}"; do
+    local source_path="$SOURCE_ROOT/$relative_path"
+    local target_path="$target_root/$relative_path"
+
+    [[ -e "$source_path" ]] || die "missing source prod env file: $source_path"
+
+    mkdir -p "$(dirname "$target_path")"
+
+    if [[ -L "$target_path" ]]; then
+      if [[ "$(readlink "$target_path")" == "$source_path" ]]; then
+        skipped_count=$((skipped_count + 1))
+        continue
+      fi
+      echo "replace: existing prod env symlink pointed elsewhere: $target_path" >&2
+      rm "$target_path"
+    elif [[ -e "$target_path" ]]; then
+      local backup_stamp backup_path backup_index
+      backup_stamp="$(date +%Y%m%d%H%M%S)"
+      backup_path="$target_path.backup.$backup_stamp"
+      backup_index=1
+      while [[ -e "$backup_path" ]]; do
+        backup_path="$target_path.backup.$backup_stamp.$backup_index"
+        backup_index=$((backup_index + 1))
+      done
+      mv "$target_path" "$backup_path"
+      echo "backed up existing prod env file: $backup_path" >&2
+      backed_up_count=$((backed_up_count + 1))
+    fi
+
+    ln -s "$source_path" "$target_path"
+    linked_count=$((linked_count + 1))
+  done
+
+  echo "Linked $linked_count prod env files into $target_root"
+  if [[ "$backed_up_count" -gt 0 ]]; then
+    echo "Backed up $backed_up_count existing prod env files"
+  fi
+  echo "Skipped $skipped_count existing prod env files"
+}
+
+cmd_link() {
+  local subcommand="${1:-}"
+  if [[ $# -gt 0 ]]; then
+    shift
+  fi
+
+  case "$subcommand" in
+    prod)
+      cmd_link_prod "$@"
+      ;;
+    -h | --help | help | "")
+      cat <<'EOF'
+Usage: fin link <command> [args]
+
+Commands:
+  prod [root]   Symlink backend .env.local.prod from ~/finni into a checkout
+EOF
+      ;;
+    *)
+      die "unknown link command: $subcommand"
+      ;;
+  esac
+}
+
+link_nx_cache() {
+  local target_root="$1"
+
+  if [[ "$target_root" == "$SOURCE_ROOT" ]]; then
+    return
+  fi
+
+  local source_cache="$SOURCE_ROOT/.nx/cache"
+  local target_cache="$target_root/.nx/cache"
+
+  mkdir -p "$source_cache"
+  mkdir -p "$(dirname "$target_cache")"
+
+  if [[ -L "$target_cache" ]]; then
+    if [[ "$(readlink "$target_cache")" == "$source_cache" ]]; then
+      return
+    fi
+    rm "$target_cache"
+  elif [[ -e "$target_cache" ]]; then
+    rm -rf "$target_cache"
+  fi
+
+  ln -s "$source_cache" "$target_cache"
+  echo "Linked Nx cache: $target_cache -> $source_cache"
+}
+
+cmd_prep() {
+  local target_root
+  target_root="$(target_root_or_current "${1:-}")"
+  require_finni_checkout "$SOURCE_ROOT"
+  require_finni_checkout "$target_root"
+  [[ -x "$LINK_NODE_MODULES" ]] || die "missing executable linker: $LINK_NODE_MODULES"
+
+  if [[ "$target_root" == "$SOURCE_ROOT" ]]; then
+    if [[ -d "$target_root/node_modules" ]]; then
+      echo "Source checkout already owns node_modules: $target_root"
+    else
+      echo "Installing dependencies in source checkout: $target_root"
+      local pnpm
+      pnpm="$(pnpm_bin)"
+      with_node_path "$pnpm" "$pnpm" --dir "$target_root" install
+    fi
+    return
+  fi
+
+  if ! cmp -s "$SOURCE_ROOT/pnpm-lock.yaml" "$target_root/pnpm-lock.yaml"; then
+    echo "Lockfile differs from source checkout; running pnpm install in worktree."
+    local pnpm
+    pnpm="$(pnpm_bin)"
+    with_node_path "$pnpm" "$pnpm" --dir "$target_root" install
+    link_nx_cache "$target_root"
+    return
+  fi
+
+  "$LINK_NODE_MODULES" "$target_root" "$SOURCE_ROOT"
+  link_nx_cache "$target_root"
+}
+
+cmd_deps() {
+  local target_root
+  target_root="$(target_root_or_current "${1:-}")"
+  require_finni_checkout "$SOURCE_ROOT"
+  require_finni_checkout "$target_root"
+  link_nx_cache "$target_root"
+
+  local pnpm
+  pnpm="$(pnpm_bin)"
+  echo "Building workspace dependencies in: $target_root"
+  NX_DAEMON=false with_node_path "$pnpm" "$pnpm" --dir "$target_root" build-deps
+}
+
+cmd_doctor() {
+  local target_root
+  target_root="$(target_root_or_current "${1:-}")"
+
+  echo "root: $target_root"
+  require_finni_checkout "$target_root"
+
+  if [[ -d "$target_root/node_modules" ]]; then
+    echo "node_modules: present"
+  else
+    echo "node_modules: missing"
+  fi
+
+  if cmp -s "$SOURCE_ROOT/pnpm-lock.yaml" "$target_root/pnpm-lock.yaml"; then
+    echo "lockfile: matches source checkout"
+  else
+    echo "lockfile: differs from source checkout"
+  fi
+
+  local missing_env=0
+  for relative_path in "${KNOWN_ENV_FILES[@]}"; do
+    if [[ -e "$SOURCE_ROOT/$relative_path" && ! -e "$target_root/$relative_path" ]]; then
+      echo "env missing: $relative_path"
+      missing_env=$((missing_env + 1))
+    fi
+  done
+  if [[ "$missing_env" -eq 0 ]]; then
+    echo "env: known local files present"
+  fi
+
+  if command -v node >/dev/null 2>&1; then
+    echo "node: $(node --version)"
+  else
+    echo "node: missing"
+  fi
+
+  if command -v pnpm >/dev/null 2>&1; then
+    echo "pnpm: $(pnpm --version)"
+  else
+    echo "pnpm: missing"
+  fi
+
+  if [[ -d "$target_root/packages/shared/dist" ]]; then
+    echo "shared build: present"
+  else
+    echo "shared build: missing"
+  fi
+
+  if [[ "$target_root" == "$SOURCE_ROOT" ]]; then
+    echo "nx cache: source checkout"
+  elif [[ -L "$target_root/.nx/cache" && "$(readlink "$target_root/.nx/cache")" == "$SOURCE_ROOT/.nx/cache" ]]; then
+    echo "nx cache: linked to source checkout"
+  elif [[ -e "$target_root/.nx/cache" ]]; then
+    echo "nx cache: local"
+  else
+    echo "nx cache: missing"
+  fi
+
+  load_ports "$target_root"
+  echo "ports: backend=$BACKEND_PORT mc=$MISSION_CONTROL_PORT den=$DEN_PORT orbit=$ORBIT_PORT fotivity=$FOTIVITY_PORT parent-portal=$PARENT_PORTAL_PORT messenger=$MESSENGER_PORT"
+}
+
+cmd_ports() {
+  local target_root
+  target_root="$(target_root_or_current "${1:-}")"
+  require_finni_checkout "$target_root"
+  load_ports "$target_root"
+
+  echo "root: $target_root"
+  echo "name: ${NAME:-$(state_name_for_root "$target_root")}"
+  echo "portBase: $PORT_BASE"
+  echo "backend: http://localhost:$BACKEND_PORT"
+  echo "backendApi: http://localhost:$BACKEND_PORT/api"
+  echo "missionControl: http://localhost:$MISSION_CONTROL_PORT"
+  echo "den: http://localhost:$DEN_PORT"
+  echo "orbit: http://localhost:$ORBIT_PORT"
+  echo "fotivity: http://localhost:$FOTIVITY_PORT"
+  echo "parentPortal: http://localhost:$PARENT_PORTAL_PORT"
+  echo "messenger: http://localhost:$MESSENGER_PORT"
+}
+
+orbit_env_setup_command() {
+  local root="$1"
+  local den_env="$root/packages/den/.env/.env.local"
+  local mission_control_env="$root/packages/mission-control/.env/.env.local"
+
+  cat <<EOF
+if [[ -f $(quote "$den_env") ]]; then set -a; . $(quote "$den_env"); set +a; fi
+if [[ -f $(quote "$mission_control_env") ]]; then set -a; . $(quote "$mission_control_env"); set +a; fi
+for name in FIREBASE_EMULATORS FIREBASE_API_KEY FIREBASE_AUTH_DOMAIN FIREBASE_PROJECT_ID FIREBASE_STORAGE_BUCKET FIREBASE_MESSAGING_SENDER_ID FIREBASE_APP_ID FIREBASE_MEASUREMENT_ID; do next_public_name="NEXT_PUBLIC_\$name"; vite_name="VITE_\$name"; if [[ -n "\${!next_public_name:-}" ]]; then export "\$vite_name=\${!next_public_name}"; fi; done
+if [[ -z "\${VITE_FIREBASE_API_KEY:-}" && -n "\${VITE_APP_FB_API_KEY:-}" ]]; then export VITE_FIREBASE_API_KEY="\$VITE_APP_FB_API_KEY"; fi
+if [[ -n "\${VITE_APP_GOOGLE_API_KEY:-}" ]]; then export VITE_GOOGLE_API_KEY="\$VITE_APP_GOOGLE_API_KEY"; fi
+if [[ -z "\${VITE_FIREBASE_API_KEY:-}" ]]; then echo "fin: missing Orbit Firebase API key; expected NEXT_PUBLIC_FIREBASE_API_KEY in packages/den/.env/.env.local or VITE_APP_FB_API_KEY in packages/mission-control/.env/.env.local" >&2; exit 1; fi
+EOF
+}
+
+command_for_start_target() {
+  local target="$1"
+  local root="$2"
+  local prod_mode="${3:-false}"
+  local skip_typecheck="${4:-false}"
+  load_ports "$root"
+
+  local backend_url="http://localhost:$BACKEND_PORT"
+  local backend_api_url="$backend_url/api"
+  local prod_backend_url="https://backend-evnamendjq-uc.a.run.app"
+  local FRONTEND_PORT=""
+
+  case "$target" in
+    mc | mission-control) FRONTEND_PORT="$MISSION_CONTROL_PORT" ;;
+    den) FRONTEND_PORT="$DEN_PORT" ;;
+    orbit) FRONTEND_PORT="$ORBIT_PORT" ;;
+    fotivity) FRONTEND_PORT="$FOTIVITY_PORT" ;;
+    parent-portal | parent | parents | pp) FRONTEND_PORT="$PARENT_PORTAL_PORT" ;;
+    messenger | mission-control-messenger) FRONTEND_PORT="$MESSENGER_PORT" ;;
+  esac
+
+  local pnpm_bin
+  pnpm_bin="$(pnpm_bin)"
+  local node_bin_dir
+  node_bin_dir="$(dirname "$pnpm_bin")"
+  local path_prefix
+  path_prefix="export PATH=$(quote "$node_bin_dir"):\$PATH &&"
+
+  case "$target" in
+    shared)
+      echo "cd $(quote "$root") && $path_prefix $(quote "$pnpm_bin") --filter @finni-health/shared build:watch"
+      ;;
+    backend)
+      local backend_start_command
+      backend_start_command="$(quote "$pnpm_bin") build:nodemon"
+      if [[ "$skip_typecheck" == "true" ]]; then
+        backend_start_command="$(quote "$pnpm_bin") bundle:development --watch=forever | $(quote "$pnpm_bin") nodemon ./dist/index.js"
+      fi
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/backend") && $path_prefix set -a && . .env/.env.local.prod && set +a && export PORT=$(quote "$BACKEND_PORT") WORKER_URL=$(quote "$backend_url") PROJECT=journey-usa-prod GOOGLE_CLOUD_PROJECT=journey-usa-prod ENV=local TZ=UTC && gcloud config set project journey-usa-prod && $backend_start_command"
+      else
+        echo "cd $(quote "$root/packages/backend") && $path_prefix set -a && . .env/.env.local.dev && set +a && export PORT=$(quote "$BACKEND_PORT") WORKER_URL=http://localhost:$(quote "$BACKEND_PORT") PROJECT=finni-usa-staging TZ=UTC && gcloud config set project finni-usa-staging && $backend_start_command"
+      fi
+      ;;
+    mc | mission-control)
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/mission-control") && $path_prefix set -a && . .env/.env.prod && set +a && export NODE_OPTIONS=--max_old_space_size=8192 && $(quote "$pnpm_bin") styles && $(quote "$pnpm_bin") exec vite --host 0.0.0.0 --port $(quote "$FRONTEND_PORT")"
+      else
+        echo "cd $(quote "$root/packages/mission-control") && $path_prefix set -a && . .env/.env.local && set +a && export VITE_APP_BACKEND_BASE_URL=$(quote "$backend_api_url") NODE_OPTIONS=--max_old_space_size=8192 && $(quote "$pnpm_bin") styles && $(quote "$pnpm_bin") exec vite --host 0.0.0.0 --port $(quote "$FRONTEND_PORT")"
+      fi
+      ;;
+    den)
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/den") && $path_prefix set -a && . .env/.env.local && set +a && export NEXT_PUBLIC_BACKEND_BASE_URL=$(quote "$backend_api_url") ENV=local && $(quote "$pnpm_bin") exec next dev -p $(quote "$FRONTEND_PORT")"
+      else
+        echo "cd $(quote "$root/packages/den") && $path_prefix set -a && . .env/.env.local && set +a && export NEXT_PUBLIC_BACKEND_BASE_URL=$(quote "$backend_api_url") && $(quote "$pnpm_bin") exec next dev -p $(quote "$FRONTEND_PORT")"
+      fi
+      ;;
+    orbit)
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/orbit") && $path_prefix export VITE_DEV_PROXY_TARGET=$(quote "$prod_backend_url") && $(quote "$pnpm_bin") exec vite --mode production --host 0.0.0.0 --port $(quote "$FRONTEND_PORT")"
+      else
+        local orbit_env_setup
+        orbit_env_setup="$(orbit_env_setup_command "$root")"
+        echo "cd $(quote "$root/packages/orbit") && $path_prefix $orbit_env_setup
+export VITE_BACKEND_BASE_URL=/api VITE_DEV_PROXY_TARGET=$(quote "$backend_url") && $(quote "$pnpm_bin") exec vite --mode development --host 0.0.0.0 --port $(quote "$FRONTEND_PORT")"
+      fi
+      ;;
+    fotivity)
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/fotivity") && $path_prefix set -a && . .env/.env.prod && set +a && $(quote "$pnpm_bin") exec next dev -p $(quote "$FRONTEND_PORT")"
+      else
+        echo "cd $(quote "$root/packages/fotivity") && $path_prefix set -a && . .env/.env.local && set +a && export NEXT_PUBLIC_BACKEND_BASE_URL=$(quote "$backend_api_url") && $(quote "$pnpm_bin") exec next dev -p $(quote "$FRONTEND_PORT")"
+      fi
+      ;;
+    parent-portal | parent | parents | pp)
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/parent-portal") && $path_prefix set -a && . .env/.env.prod && set +a && export PORT=$(quote "$FRONTEND_PORT") BROWSER=none && $(quote "$pnpm_bin") exec react-scripts start"
+      else
+        echo "cd $(quote "$root/packages/parent-portal") && $path_prefix set -a && . .env/.env.local && set +a && export REACT_APP_BACKEND_BASE_URL=$(quote "$backend_url") PORT=$(quote "$FRONTEND_PORT") BROWSER=none && $(quote "$pnpm_bin") exec react-scripts start"
+      fi
+      ;;
+    messenger | mission-control-messenger)
+      if [[ "$prod_mode" == "true" ]]; then
+        echo "cd $(quote "$root/packages/mission-control-messenger") && $path_prefix set -a && . ./.env && set +a && export EXPO_NO_DOTENV=1 && $(quote "$pnpm_bin") exec expo start --web --clear --port $(quote "$FRONTEND_PORT")"
+      else
+        # Web auto-login requires the backend's loopback-only local-dev-login endpoint.
+        backend_url="http://localhost:$BACKEND_PORT"
+        echo "cd $(quote "$root/packages/mission-control-messenger") && $path_prefix set -a && . ./.env.staging && set +a && export EXPO_PUBLIC_FIREBASE_WEB_API_KEY=\"\$(. $(quote "$root/packages/mission-control/.env/.env.local") && printf '%s' \"\$VITE_APP_FB_API_KEY\")\" && export EXPO_NO_DOTENV=1 EXPO_PUBLIC_ENV=staging EXPO_PUBLIC_BACKEND_BASE_URL=$(quote "$backend_url") && $(quote "$pnpm_bin") exec expo start --web --clear --port $(quote "$FRONTEND_PORT")"
+      fi
+      ;;
+    *)
+      die "unknown start target: $target"
+      ;;
+  esac
+}
+
+workspace_title_for_root() {
+  local root="$1"
+  local branch
+  branch="$(git -C "$root" branch --show-current 2>/dev/null || true)"
+  echo "${branch:-$(basename "$root")}"
+}
+
+normalize_app() {
+  case "$1" in
+    mc | mission-control)
+      echo "mc"
+      ;;
+    den)
+      echo "den"
+      ;;
+    fotivity)
+      echo "fotivity"
+      ;;
+    parent-portal | parent | parents | pp)
+      echo "parent-portal"
+      ;;
+    messenger | mission-control-messenger)
+      echo "messenger"
+      ;;
+    *)
+      die "unsupported app: $1"
+      ;;
+  esac
+}
+
+package_for_app() {
+  case "$1" in
+    messenger)
+      echo "mission-control-messenger"
+      ;;
+    mc)
+      echo "mission-control"
+      ;;
+    den)
+      echo "den"
+      ;;
+    fotivity)
+      echo "fotivity"
+      ;;
+    parent-portal)
+      echo "parent-portal"
+      ;;
+    *)
+      die "unsupported app: $1"
+      ;;
+  esac
+}
+
+frontend_port_for_app() {
+  case "$1" in
+    messenger)
+      echo "$MESSENGER_PORT"
+      ;;
+    mc)
+      echo "$MISSION_CONTROL_PORT"
+      ;;
+    den)
+      echo "$DEN_PORT"
+      ;;
+    fotivity)
+      echo "$FOTIVITY_PORT"
+      ;;
+    parent-portal)
+      echo "$PARENT_PORTAL_PORT"
+      ;;
+    *)
+      die "unsupported app: $1"
+      ;;
+  esac
+}
+
+start_target_for_app() {
+  case "$1" in
+    messenger)
+      echo "messenger"
+      ;;
+    mc)
+      echo "mc"
+      ;;
+    den)
+      echo "den"
+      ;;
+    fotivity)
+      echo "fotivity"
+      ;;
+    parent-portal)
+      echo "parent-portal"
+      ;;
+    *)
+      die "unsupported app: $1"
+      ;;
+  esac
+}
+
+send_command_to_pane() {
+  local herdr="$1"
+  local pane_id="$2"
+  local command="$3"
+
+  "$herdr" pane run "$pane_id" "$command"
+}
+
+create_herdr_tab() {
+  local herdr="$1"
+  local workspace_id="$2"
+  local label="$3"
+  local cwd="$4"
+  local command="$5"
+  local tab_output pane_id
+
+  tab_output="$("$herdr" tab create --workspace "$workspace_id" --cwd "$cwd" --label "$label" --no-focus)"
+  pane_id="$(printf '%s\n' "$tab_output" | jq -r '.result.root_pane.pane_id')"
+  [[ -n "$pane_id" && "$pane_id" != "null" ]] || die "could not parse Herdr pane from: $tab_output"
+
+  send_command_to_pane "$herdr" "$pane_id" "$command"
+}
+
+print_open_plan() {
+  local app="$1"
+  local root="$2"
+  load_ports "$root"
+  local package start_target frontend_port
+  package="$(package_for_app "$app")"
+  start_target="$(start_target_for_app "$app")"
+  frontend_port="$(frontend_port_for_app "$app")"
+
+  echo "Herdr workspace: $(workspace_title_for_root "$root")"
+  echo "root: $root"
+  echo "app: $app"
+  echo "frontend: http://localhost:$frontend_port"
+  echo "workspace: one Herdr workspace named $(workspace_title_for_root "$root")"
+  echo "tabs:"
+  echo "  nvim: cd $(quote "$root/packages/$package") && nvim"
+  echo "  ai: cd $(quote "$root") && opencode"
+  echo "  backend: fin start backend"
+  echo "  shared: fin start shared"
+  echo "  frontend: fin start $start_target"
+  echo "  browser: open http://localhost:$frontend_port in the default browser"
+}
+
+cmd_open() {
+  local print_only="false"
+  local app=""
+  local target_root=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --print)
+        print_only="true"
+        ;;
+      -h | --help)
+        echo "Usage: fin open [--print] <mc|mission-control|den|fotivity|parent-portal|messenger> [root]"
+        return
+        ;;
+      *)
+        if [[ -z "$app" ]]; then
+          app="$1"
+        elif [[ -z "$target_root" ]]; then
+          target_root="$1"
+        else
+          die "unexpected argument: $1"
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  [[ -n "$app" ]] || die "missing app"
+  app="$(normalize_app "$app")"
+
+  target_root="$(target_root_or_current "$target_root")"
+  require_finni_checkout "$target_root"
+  load_ports "$target_root"
+
+  if [[ "$print_only" == "true" ]]; then
+    print_open_plan "$app" "$target_root"
+    return
+  fi
+
+  local herdr title workspace_output workspace_id tab_id pane_id browser_url package start_target frontend_port
+  herdr="$(herdr_bin)"
+  title="$(workspace_title_for_root "$target_root")"
+  frontend_port="$(frontend_port_for_app "$app")"
+  browser_url="http://localhost:$frontend_port"
+  package="$(package_for_app "$app")"
+  start_target="$(start_target_for_app "$app")"
+
+  workspace_output="$("$herdr" workspace create --label "$title" --cwd "$target_root" --focus)"
+  workspace_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.workspace.workspace_id')"
+  tab_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.tab.tab_id')"
+  pane_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.root_pane.pane_id')"
+  [[ -n "$workspace_id" && "$workspace_id" != "null" && -n "$tab_id" && "$tab_id" != "null" && -n "$pane_id" && "$pane_id" != "null" ]] || die "could not parse Herdr workspace from: $workspace_output"
+
+  "$herdr" tab rename "$tab_id" "nvim" >/dev/null || true
+  send_command_to_pane "$herdr" "$pane_id" "cd $(quote "$target_root/packages/$package") && nvim"
+
+  create_herdr_tab "$herdr" "$workspace_id" "ai" "$target_root" "cd $(quote "$target_root") && opencode"
+  create_herdr_tab "$herdr" "$workspace_id" "backend" "$target_root" "cd $(quote "$target_root") && $(quote "$HOME/bin/fin") start backend"
+  create_herdr_tab "$herdr" "$workspace_id" "shared" "$target_root" "cd $(quote "$target_root") && $(quote "$HOME/bin/fin") start shared"
+  create_herdr_tab "$herdr" "$workspace_id" "frontend" "$target_root" "cd $(quote "$target_root") && $(quote "$HOME/bin/fin") start $start_target"
+
+  if command -v open >/dev/null 2>&1; then
+    open "$browser_url" >/dev/null 2>&1 || true
+  fi
+
+  echo "Opened Herdr workspace $workspace_id for $title"
+  echo "Frontend: $browser_url"
+}
+
+cmd_start() {
+  local print_only="false"
+  local prod_mode="false"
+  local skip_typecheck="false"
+  local target=""
+  local target_root=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --print)
+        print_only="true"
+        ;;
+      --prod | --production)
+        prod_mode="true"
+        ;;
+      --skip-typecheck)
+        skip_typecheck="true"
+        ;;
+      -h | --help)
+        echo "Usage: fin start [--print] [--prod] [--skip-typecheck] <shared|backend|mc|mission-control|den|orbit|fotivity|parent-portal|messenger> [root]"
+        echo "--skip-typecheck is for backend previews; run required validation separately."
+        return
+        ;;
+      *)
+        if [[ -z "$target" ]]; then
+          target="$1"
+        elif [[ -z "$target_root" ]]; then
+          target_root="$1"
+        else
+          die "unexpected argument: $1"
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  [[ -n "$target" ]] || die "missing start target"
+  if [[ "$skip_typecheck" == "true" && "$target" != "backend" ]]; then
+    die "--skip-typecheck is supported only for the backend target"
+  fi
+  target_root="$(target_root_or_current "$target_root")"
+  require_finni_checkout "$target_root"
+  cmd_env "$target_root" >/dev/null 2>/dev/null
+
+  local command
+  command="$(command_for_start_target "$target" "$target_root" "$prod_mode" "$skip_typecheck")"
+
+  if [[ "$print_only" == "true" ]]; then
+    echo "$command"
+    return
+  fi
+
+  exec bash -lc "$command"
+}
+
+default_base_ref() {
+  if git -C "$SOURCE_ROOT" rev-parse --verify origin/main >/dev/null 2>&1; then
+    echo "origin/main"
+  else
+    echo "HEAD"
+  fi
+}
+
+branch_exists_local() {
+  git -C "$SOURCE_ROOT" show-ref --verify --quiet "refs/heads/$1"
+}
+
+branch_exists_remote() {
+  git -C "$SOURCE_ROOT" ls-remote --exit-code --heads origin "$1" >/dev/null 2>&1
+}
+
+worktree_path_for_branch() {
+  local branch="$1"
+  local current_worktree=""
+  local line
+
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        current_worktree="${line#worktree }"
+        ;;
+      branch\ refs/heads/"$branch")
+        echo "$current_worktree"
+        return
+        ;;
+    esac
+  done < <(git -C "$SOURCE_ROOT" worktree list --porcelain)
+}
+
+print_wt_selection() {
+  local target_root="$1"
+
+  if [[ -t 1 ]]; then
+    echo "Selected: $target_root"
+    echo "Next: cd $(quote "$target_root")"
+  else
+    echo "$target_root"
+  fi
+}
+
+cmd_wt() {
+  local branch=""
+  local base_ref=""
+  local dry_run="false"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)
+        dry_run="true"
+        ;;
+      --base)
+        shift
+        [[ $# -gt 0 ]] || die "--base requires a ref"
+        base_ref="$1"
+        ;;
+      -h | --help)
+        cat <<'EOF'
+Usage: fin wt [branch] [--base <ref>] [--dry-run]
+
+- With no argument, interactively select an existing worktree and print its path for shell wrappers.
+- With a branch name, create/switch a worktree under ~/worktrees/finni.
+- Links env files only; run fin prep and fin deps separately when needed.
+
+Examples:
+  fin wt
+  fin wt jacob/fix-calendar-timezone
+  fin wt --base feature/parent jacob/follow-up-task
+EOF
+        return
+        ;;
+      *)
+        [[ -z "$branch" ]] || die "unexpected argument: $1"
+        branch="$1"
+        ;;
+    esac
+    shift
+  done
+
+  require_finni_checkout "$SOURCE_ROOT"
+
+  if [[ -z "$branch" ]]; then
+    [[ -z "$base_ref" ]] || die "--base requires a branch"
+    [[ "$dry_run" == "false" ]] || die "--dry-run requires a branch"
+
+    local selected_root
+    selected_root="$(select_worktree_root)"
+    require_finni_checkout "$selected_root"
+    print_wt_selection "$selected_root"
+    return
+  fi
+
+  local worktree_name target_root
+  worktree_name="$(safe_worktree_name "$branch")"
+  target_root="$WORKTREE_PARENT/$worktree_name"
+
+  local existing_branch_worktree
+  existing_branch_worktree="$(worktree_path_for_branch "$branch")"
+
+  if [[ "$dry_run" == "true" ]]; then
+    echo "branch: $branch"
+    if [[ -n "$existing_branch_worktree" ]]; then
+      echo "worktree: $existing_branch_worktree"
+      echo "action: use existing branch worktree"
+    else
+      echo "worktree: $target_root"
+    fi
+    if [[ -n "$existing_branch_worktree" ]]; then
+      :
+    elif [[ -d "$target_root" ]]; then
+      echo "action: use existing worktree path"
+    elif branch_exists_local "$branch"; then
+      echo "action: git worktree add $target_root $branch"
+    elif branch_exists_remote "$branch"; then
+      echo "action: fetch origin $branch, then git worktree add $target_root $branch"
+    else
+      base_ref="${base_ref:-$(default_base_ref)}"
+      echo "action: git worktree add -b $branch $target_root $base_ref"
+    fi
+    return
+  fi
+
+  mkdir -p "$WORKTREE_PARENT"
+
+  if [[ -n "$existing_branch_worktree" ]]; then
+    target_root="$existing_branch_worktree"
+    echo "Using existing branch worktree: $target_root"
+  elif [[ -d "$target_root" ]]; then
+    echo "Using existing worktree: $target_root"
+  elif branch_exists_local "$branch"; then
+    git -C "$SOURCE_ROOT" worktree add "$target_root" "$branch"
+  elif branch_exists_remote "$branch"; then
+    git -C "$SOURCE_ROOT" fetch origin "$branch:$branch"
+    git -C "$SOURCE_ROOT" worktree add "$target_root" "$branch"
+  else
+    base_ref="${base_ref:-$(default_base_ref)}"
+    git -C "$SOURCE_ROOT" fetch origin main >/dev/null 2>&1 || true
+    git -C "$SOURCE_ROOT" worktree add -b "$branch" "$target_root" "$base_ref"
+    git -C "$target_root" branch --unset-upstream >/dev/null 2>&1 || true
+  fi
+
+  cmd_env "$target_root"
+
+  echo "Ready: $target_root"
+  echo "Next: cd $target_root"
+}
+
+list_worktree_choices() {
+  require_finni_checkout "$SOURCE_ROOT"
+
+  local source_root current_root current_branch line
+  source_root="$(cd "$SOURCE_ROOT" >/dev/null 2>&1 && pwd -P)"
+  current_root=""
+  current_branch=""
+
+  while IFS= read -r line; do
+    if [[ -z "$line" ]]; then
+      if [[ -n "$current_root" && "$current_root" != "$source_root" ]]; then
+        printf '%s\t%s\n' "${current_branch:-detached}" "$current_root"
+      fi
+      current_root=""
+      current_branch=""
+      continue
+    fi
+
+    case "$line" in
+      worktree\ *)
+        current_root="${line#worktree }"
+        ;;
+      branch\ refs/heads/*)
+        current_branch="${line#branch refs/heads/}"
+        ;;
+    esac
+  done < <(git -C "$SOURCE_ROOT" worktree list --porcelain; echo)
+}
+
+select_worktree_root() {
+  [[ -t 0 ]] || die "no worktree specified and stdin is not interactive"
+
+  local choices selected
+  choices="$(list_worktree_choices)"
+  [[ -n "$choices" ]] || die "no Finni worktrees found"
+
+  if command -v fzf >/dev/null 2>&1; then
+    selected="$(printf '%s\n' "$choices" | fzf --prompt='Finni worktree> ')" || die "no worktree selected"
+  else
+    echo "Select a Finni worktree:" >&2
+    local index branch root choice
+    index=1
+    while IFS=$'\t' read -r branch root; do
+      printf '  %d) %s  %s\n' "$index" "$branch" "$root" >&2
+      index=$((index + 1))
+    done <<< "$choices"
+
+    printf 'Choice: ' >&2
+    read -r choice
+    [[ "$choice" =~ ^[0-9]+$ ]] || die "invalid selection: $choice"
+    selected="$(printf '%s\n' "$choices" | sed -n "${choice}p")"
+    [[ -n "$selected" ]] || die "invalid selection: $choice"
+  fi
+
+  local tab=$'\t'
+  echo "${selected#*"$tab"}"
+}
+
+registered_worktree_root_for_path() {
+  local target_root="$1"
+  local target_real
+  target_real="$(cd "$target_root" >/dev/null 2>&1 && pwd -P)" || return 1
+
+  local current_root current_real line
+  while IFS= read -r line; do
+    case "$line" in
+      worktree\ *)
+        current_root="${line#worktree }"
+        if [[ -d "$current_root" ]]; then
+          current_real="$(cd "$current_root" >/dev/null 2>&1 && pwd -P)" || current_real="$current_root"
+        else
+          current_real="$current_root"
+        fi
+        if [[ "$current_real" == "$target_real" ]]; then
+          echo "$current_root"
+          return
+        fi
+        ;;
+    esac
+  done < <(git -C "$SOURCE_ROOT" worktree list --porcelain)
+
+  return 1
+}
+
+resolve_worktree_target() {
+  local target="${1:-}"
+  local target_root=""
+
+  if [[ -z "$target" ]]; then
+    target_root="$(select_worktree_root)"
+  elif [[ -d "$target" ]]; then
+    target_root="$(cd "$target" >/dev/null 2>&1 && pwd -P)"
+  else
+    local branch_worktree candidate_root
+    branch_worktree="$(worktree_path_for_branch "$target")"
+    if [[ -n "$branch_worktree" ]]; then
+      target_root="$branch_worktree"
+    else
+      candidate_root="$WORKTREE_PARENT/$(safe_worktree_name "$target")"
+      if [[ -d "$candidate_root" ]]; then
+        target_root="$(cd "$candidate_root" >/dev/null 2>&1 && pwd -P)"
+      else
+        die "no worktree found for branch or path: $target"
+      fi
+    fi
+  fi
+
+  registered_worktree_root_for_path "$target_root" || die "not a registered Finni worktree: $target_root"
+}
+
+cmd_rm() {
+  local force="false"
+  local dry_run="false"
+  local target=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -f | --force)
+        force="true"
+        ;;
+      --dry-run)
+        dry_run="true"
+        ;;
+      -h | --help)
+        cat <<'EOF'
+Usage: fin rm|remove|delete [--force] [--dry-run] [branch|root]
+
+Removes a Finni worktree and its fin state file. The git branch is left intact.
+- With no argument, interactively select an existing worktree.
+- With a root path, remove that worktree.
+- With a branch name, remove its registered worktree.
+
+Examples:
+  fin rm
+  fin rm jacob/fix-calendar-timezone
+  fin rm ~/worktrees/finni/jacob-fix-calendar-timezone
+  fin rm --dry-run jacob/fix-calendar-timezone
+  fin rm --force jacob/fix-calendar-timezone
+EOF
+        return
+        ;;
+      --*)
+        die "unknown option: $1"
+        ;;
+      *)
+        [[ -z "$target" ]] || die "unexpected argument: $1"
+        target="$1"
+        ;;
+    esac
+    shift
+  done
+
+  require_finni_checkout "$SOURCE_ROOT"
+
+  local source_root target_root target_real state_file branch
+  source_root="$(cd "$SOURCE_ROOT" >/dev/null 2>&1 && pwd -P)"
+  target_root="$(resolve_worktree_target "$target")"
+  target_real="$(cd "$target_root" >/dev/null 2>&1 && pwd -P)"
+
+  [[ "$target_real" != "$source_root" ]] || die "refusing to remove source checkout: $SOURCE_ROOT"
+  require_finni_checkout "$target_root"
+
+  state_file="$(state_file_for_root "$target_root")"
+  branch="$(git -C "$target_root" branch --show-current 2>/dev/null || true)"
+
+  if [[ "$dry_run" == "true" ]]; then
+    echo "worktree: $target_root"
+    echo "branch: ${branch:-detached} (kept)"
+    if [[ "$force" == "true" ]]; then
+      echo "action: git worktree remove --force $(quote "$target_root")"
+    else
+      echo "action: git worktree remove $(quote "$target_root")"
+    fi
+    if [[ -f "$state_file" ]]; then
+      echo "state: remove $state_file"
+    else
+      echo "state: none"
+    fi
+    return
+  fi
+
+  if [[ "$force" == "true" ]]; then
+    git -C "$SOURCE_ROOT" worktree remove --force "$target_root"
+  else
+    git -C "$SOURCE_ROOT" worktree remove "$target_root"
+  fi
+
+  if [[ -f "$state_file" ]]; then
+    rm "$state_file"
+    echo "Removed fin state: $state_file"
+  fi
+
+  echo "Removed worktree: $target_root"
+  echo "Branch kept: ${branch:-detached}"
+}
+
+print_ws_plan() {
+  local target_root="$1"
+  local prepare="${2:-false}"
+
+  echo "Herdr workspace: $(workspace_title_for_root "$target_root")"
+  echo "root: $target_root"
+  echo "tab: shell"
+  echo "command: cd $(quote "$target_root") && fin here && <login shell>"
+  if [[ "$prepare" == "true" ]]; then
+    echo "pane: prepare (no focus)"
+    echo "command: $(quote "$HOME/bin/fin") prep $(quote "$target_root") && $(quote "$HOME/bin/fin") deps $(quote "$target_root")"
+  fi
+}
+
+open_shell_workspace() {
+  local target_root="$1"
+  local prepare="${2:-false}"
+  local title herdr workspace_output workspace_id tab_id pane_id shell_bin command
+
+  title="$(workspace_title_for_root "$target_root")"
+  herdr="$(herdr_bin)"
+  shell_bin="${SHELL:-/bin/bash}"
+  command="cd $(quote "$target_root") && $(quote "$HOME/bin/fin") here && exec $(quote "$shell_bin") -l"
+
+  workspace_output="$("$herdr" workspace create --label "$title" --cwd "$target_root" --focus)"
+  workspace_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.workspace.workspace_id')"
+  tab_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.tab.tab_id')"
+  pane_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.root_pane.pane_id')"
+  [[ -n "$workspace_id" && "$workspace_id" != "null" && -n "$tab_id" && "$tab_id" != "null" && -n "$pane_id" && "$pane_id" != "null" ]] || die "could not parse Herdr workspace from: $workspace_output"
+
+  "$herdr" tab rename "$tab_id" "shell" >/dev/null || true
+  send_command_to_pane "$herdr" "$pane_id" "$command"
+
+  echo "Opened Herdr workspace $workspace_id: $title"
+
+  if [[ "$prepare" == "true" ]]; then
+    local pane_output prepare_pane_id
+    pane_output="$("$herdr" pane split "$pane_id" --direction right --cwd "$target_root" --no-focus)"
+    prepare_pane_id="$(printf '%s\n' "$pane_output" | jq -r '.result.pane.pane_id')"
+    [[ -n "$prepare_pane_id" && "$prepare_pane_id" != "null" ]] || die "could not parse Herdr pane from: $pane_output"
+    "$herdr" pane rename "$prepare_pane_id" "prepare" >/dev/null || true
+    command="$(quote "$HOME/bin/fin") prep $(quote "$target_root") && $(quote "$HOME/bin/fin") deps $(quote "$target_root")"
+    send_command_to_pane "$herdr" "$prepare_pane_id" "$command"
+  fi
+}
+
+cmd_ws() {
+  local prepare="false"
+  local print_only="false"
+  local dry_run="false"
+  local base_ref=""
+  local target=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --prepare)
+        prepare="true"
+        ;;
+      --print)
+        print_only="true"
+        ;;
+      --dry-run)
+        dry_run="true"
+        ;;
+      --base)
+        shift
+        [[ $# -gt 0 ]] || die "--base requires a ref"
+        base_ref="$1"
+        ;;
+      -h | --help)
+        cat <<'EOF'
+Usage: fin ws|workspace [--prepare] [--print] [--dry-run] [--base <ref>] [branch|root]
+
+Opens a simple Herdr workspace in a Finni worktree.
+- With no argument, interactively select an existing worktree.
+- With a root path, open that checkout.
+- With a branch name, open its existing worktree or create/switch it first.
+- With --prepare, run fin prep && fin deps in a separate, unfocused pane after opening.
+  Preparation runs only when requested, including for existing worktrees.
+
+Examples:
+  fin ws
+  fin ws ai/fix-calendar-timezone
+  fin ws --prepare ai/fix-calendar-timezone
+  fin ws --base feature/parent ai/follow-up-task
+  fin ws ~/worktrees/finni/ai-fix-calendar-timezone
+EOF
+        return
+        ;;
+      --*)
+        die "unknown option: $1"
+        ;;
+      *)
+        [[ -z "$target" ]] || die "unexpected argument: $1"
+        target="$1"
+        ;;
+    esac
+    shift
+  done
+
+  require_finni_checkout "$SOURCE_ROOT"
+
+  local target_root branch existing_branch_worktree create_worktree worktree_args=()
+  create_worktree="false"
+
+  if [[ -z "$target" ]]; then
+    [[ "$dry_run" == "false" ]] || die "--dry-run requires a branch or root"
+    target_root="$(select_worktree_root)"
+  elif [[ -d "$target" ]]; then
+    target_root="$(cd "$target" >/dev/null 2>&1 && pwd -P)"
+  else
+    branch="$target"
+    existing_branch_worktree="$(worktree_path_for_branch "$branch")"
+    if [[ -n "$existing_branch_worktree" ]]; then
+      target_root="$existing_branch_worktree"
+    else
+      target_root="$WORKTREE_PARENT/$(safe_worktree_name "$branch")"
+      create_worktree="true"
+      worktree_args=("$branch")
+      if [[ -n "$base_ref" ]]; then
+        worktree_args+=(--base "$base_ref")
+      fi
+    fi
+  fi
+
+  if [[ "$create_worktree" == "true" ]]; then
+    if [[ "$dry_run" == "true" || "$print_only" == "true" ]]; then
+      cmd_wt "${worktree_args[@]}" --dry-run
+      print_ws_plan "$target_root" "$prepare"
+      return
+    fi
+
+    cmd_wt "${worktree_args[@]}"
+    target_root="$(worktree_path_for_branch "$branch")"
+    [[ -n "$target_root" ]] || target_root="$WORKTREE_PARENT/$(safe_worktree_name "$branch")"
+  fi
+
+  require_finni_checkout "$target_root"
+
+  if [[ "$dry_run" == "true" || "$print_only" == "true" ]]; then
+    print_ws_plan "$target_root" "$prepare"
+    return
+  fi
+
+  open_shell_workspace "$target_root" "$prepare"
+}
+
+generate_ai_branch_title() {
+  local task_text="$1"
+  local pi prompt output slug
+
+  pi="$(pi_bin)"
+  prompt="$(cat <<EOF
+Generate a concise git branch title for the requested code changes.
+
+Rules:
+- Output only the branch title.
+- Use lowercase kebab-case.
+- Use 2 to 6 words.
+- Use only letters, numbers, and hyphens.
+- Do not include a username or prefix.
+
+Requested changes:
+$task_text
+EOF
+)"
+
+  if ! output="$($pi --provider "$AI_BRANCH_TITLE_PROVIDER" --model "$AI_BRANCH_TITLE_MODEL" --print --no-tools --no-skills --no-context-files --no-session "$prompt" 2>/dev/null)"; then
+    die "could not generate branch title with pi model $AI_BRANCH_TITLE_PROVIDER/$AI_BRANCH_TITLE_MODEL; pass --branch to skip generation"
+  fi
+
+  output="$(printf '%s\n' "$output" | sed -n '/[^[:space:]]/ { p; q; }')"
+  [[ -n "$(printf '%s' "$output" | tr -d '[:space:]')" ]] || die "pi generated an empty branch title; pass --branch to skip generation"
+  output="${output#$AI_BRANCH_PREFIX/}"
+  slug="$(printf '%s' "$output" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//; s/-+/-/g')"
+  slug="${slug:0:72}"
+  slug="${slug%-}"
+  [[ -n "$slug" ]] || die "pi generated an invalid branch title; pass --branch to skip generation"
+
+  echo "$slug"
+}
+
+ai_prompt_for_task() {
+  local root="$1"
+  local branch="$2"
+  local title="$3"
+  local task_text="$4"
+
+  cat <<EOF
+You are in a dedicated Finni worktree.
+
+Root: $root
+Branch: $branch
+Task: $title
+
+User request:
+$task_text
+
+Implement only this task. Keep changes surgical and verify them before wrapping up.
+EOF
+}
+
+print_ai_plan() {
+  local workspace_title="$1"
+  local target_root="$2"
+  local branch="$3"
+  local prompt="$4"
+  local start_pi="$5"
+
+  echo "Herdr workspace: $workspace_title"
+  echo "root: $target_root"
+  echo "branch: $branch"
+  if [[ "$start_pi" == "true" ]]; then
+    echo "tab: pi"
+    echo "command: cd $(quote "$target_root") && pi <initial prompt>"
+    echo "initial prompt:"
+    echo "$prompt"
+  else
+    echo "tab: shell"
+    echo "command: cd $(quote "$target_root") && fin here && <login shell>"
+    echo "pi: not started"
+  fi
+}
+
+open_ai_workspace() {
+  local workspace_title="$1"
+  local target_root="$2"
+  local prompt="$3"
+  local start_pi="$4"
+  local herdr workspace_output workspace_id tab_id pane_id command tab_title
+
+  herdr="$(herdr_bin)"
+
+  if [[ "$start_pi" == "true" ]]; then
+    local pi prompt_dir prompt_file
+    pi="$(pi_bin)"
+    prompt_dir="$(mktemp -d "${TMPDIR:-/tmp}/fin-ai-prompt.XXXXXX")"
+    prompt_file="$prompt_dir/prompt.md"
+    printf '%s\n' "$prompt" >"$prompt_file"
+    command="cd $(quote "$target_root") && fin_ai_prompt=\$(cat $(quote "$prompt_file")) && rm -rf $(quote "$prompt_dir") && $(quote "$pi") --approve \"\$fin_ai_prompt\""
+    tab_title="pi"
+  else
+    local shell_bin
+    shell_bin="${SHELL:-/bin/bash}"
+    command="cd $(quote "$target_root") && $(quote "$HOME/bin/fin") here && printf '\\nPi was not started (--no-pi). No PR was created or pushed.\\n' && exec $(quote "$shell_bin") -l"
+    tab_title="shell"
+  fi
+
+  workspace_output="$("$herdr" workspace create --label "$workspace_title" --cwd "$target_root" --focus)"
+  workspace_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.workspace.workspace_id')"
+  tab_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.tab.tab_id')"
+  pane_id="$(printf '%s\n' "$workspace_output" | jq -r '.result.root_pane.pane_id')"
+  [[ -n "$workspace_id" && "$workspace_id" != "null" && -n "$tab_id" && "$tab_id" != "null" && -n "$pane_id" && "$pane_id" != "null" ]] || die "could not parse Herdr workspace from: $workspace_output"
+
+  "$herdr" tab rename "$tab_id" "$tab_title" >/dev/null || true
+  send_command_to_pane "$herdr" "$pane_id" "$command"
+
+  echo "Opened Herdr workspace $workspace_id: $workspace_title"
+}
+
+cmd_ai() {
+  local branch=""
+  local base_ref=""
+  local title=""
+  local dry_run="false"
+  local start_pi="true"
+  local task_parts=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --branch)
+        shift
+        [[ $# -gt 0 ]] || die "--branch requires a branch name"
+        branch="$1"
+        ;;
+      --base)
+        shift
+        [[ $# -gt 0 ]] || die "--base requires a ref"
+        base_ref="$1"
+        ;;
+      --title)
+        shift
+        [[ $# -gt 0 ]] || die "--title requires text"
+        title="$1"
+        ;;
+      --dry-run)
+        dry_run="true"
+        ;;
+      --no-pi | --no-agent)
+        start_pi="false"
+        ;;
+      --)
+        shift
+        task_parts+=("$@")
+        break
+        ;;
+      -h | --help)
+        cat <<'EOF'
+Usage: fin ai [--no-pi] [--branch <branch>] [--base <ref>] [--title <title>] [--dry-run] [task text...]
+
+Defaults to --base origin/main for new branches. When --branch is omitted, asks pi ($FIN_AI_BRANCH_TITLE_PROVIDER/$FIN_AI_BRANCH_TITLE_MODEL) for a short branch title and uses jacob/<title>.
+Use --base <branch|ref|sha> for dependent work.
+
+Examples:
+  fin ai "Fix calendar timezone bug"
+  fin ai --branch jacob/fix-calendar-timezone "Fix calendar timezone bug"
+  fin ai --no-pi --dry-run "Smoke test the workflow"
+EOF
+        return
+        ;;
+      --*)
+        die "unknown option: $1"
+        ;;
+      *)
+        task_parts+=("$1")
+        ;;
+    esac
+    shift
+  done
+
+  require_finni_checkout "$SOURCE_ROOT"
+
+  local task_text=""
+  if [[ "${#task_parts[@]}" -gt 0 ]]; then
+    task_text="$(join_args "${task_parts[@]}")"
+  fi
+
+  [[ -n "$title" || -n "$task_text" ]] || die "missing task text or --title"
+  if [[ -z "$title" ]]; then
+    title="$task_text"
+  fi
+  if [[ -z "$task_text" ]]; then
+    task_text="$title"
+  fi
+
+  if [[ -z "$branch" ]]; then
+    branch="$AI_BRANCH_PREFIX/$(generate_ai_branch_title "$task_text")"
+  fi
+
+  local existing_branch_worktree target_root worktree_args workspace_title prompt
+  existing_branch_worktree="$(worktree_path_for_branch "$branch")"
+  if [[ -n "$existing_branch_worktree" ]]; then
+    target_root="$existing_branch_worktree"
+  else
+    target_root="$WORKTREE_PARENT/$(safe_worktree_name "$branch")"
+  fi
+
+  if [[ "$target_root" == "$SOURCE_ROOT" ]]; then
+    die "refusing to start AI work in source checkout; choose a worktree branch"
+  fi
+
+  workspace_title="$(short_title "$title")"
+  prompt="$(ai_prompt_for_task "$target_root" "$branch" "$title" "$task_text")"
+
+  worktree_args=("$branch")
+  if [[ -n "$base_ref" ]]; then
+    worktree_args+=(--base "$base_ref")
+  fi
+
+  if [[ "$dry_run" == "true" ]]; then
+    cmd_wt "${worktree_args[@]}" --dry-run
+    print_ai_plan "$workspace_title" "$target_root" "$branch" "$prompt" "$start_pi"
+    return
+  fi
+
+  cmd_wt "${worktree_args[@]}"
+
+  target_root="$(worktree_path_for_branch "$branch")"
+  [[ -n "$target_root" ]] || target_root="$WORKTREE_PARENT/$(safe_worktree_name "$branch")"
+  prompt="$(ai_prompt_for_task "$target_root" "$branch" "$title" "$task_text")"
+
+  open_ai_workspace "$workspace_title" "$target_root" "$prompt" "$start_pi"
+}
+
+main() {
+  local command="${1:-}"
+  if [[ $# -gt 0 ]]; then
+    shift
+  fi
+
+  case "$command" in
+    here)
+      cmd_here "$@"
+      ;;
+    doctor)
+      cmd_doctor "$@"
+      ;;
+    env)
+      cmd_env "$@"
+      ;;
+    link)
+      cmd_link "$@"
+      ;;
+    prep)
+      cmd_prep "$@"
+      ;;
+    deps)
+      cmd_deps "$@"
+      ;;
+    ports)
+      cmd_ports "$@"
+      ;;
+    open)
+      cmd_open "$@"
+      ;;
+    start)
+      cmd_start "$@"
+      ;;
+    wt)
+      cmd_wt "$@"
+      ;;
+    rm | remove | delete)
+      cmd_rm "$@"
+      ;;
+    kms)
+      exec "$HOME/bin/kms" "$@"
+      ;;
+    ws | workspace)
+      cmd_ws "$@"
+      ;;
+    ai)
+      cmd_ai "$@"
+      ;;
+    -h | --help | help | "")
+      usage
+      ;;
+    *)
+      die "unknown command: $command"
+      ;;
+  esac
+}
+
+main "$@"

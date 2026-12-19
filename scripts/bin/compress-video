@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+exec env COMPRESS_VIDEO_CMD=compress-video "/Users/jacobtraunero/scripts/compress-video-under-100mb.sh" "$@"

@@ -1,3 +1,10 @@
+(defcfg
+  process-unmapped-keys yes
+  macos-dev-names-include (
+    "Apple Internal Keyboard / Trackpad"
+  )
+)
+
 ;; Only one defsrc is allowed.
 ;;
 ;; defsrc defines the keys that will be intercepted by kanata. The order of the
@@ -11,11 +18,12 @@
 ;; If you are looking for other keys, the file src/keys/mod.rs should hopefully
 ;; provide some insight.
 (defsrc
+  f1   f2   f3   f4   f5   f6   f7   f8   f9   f10  f11  f12  fn
   grv  1    2    3    4    5    6    7    8    9    0    -    =    bspc
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    \
   caps a    s    d    f    g    h    j    k    l    ;    '    ret
   lsft z    x    c    v    b    n    m    ,    .    /    rsft
-  lctl lmet lalt           spc            ralt prtsc rctl
+  lctl lmet lalt           spc            ralt rmet rctl
 )
 
 (defalias
@@ -28,7 +36,8 @@ semimet (tap-hold 200 200 ; rmet)   ;; tap: semi      hold: meta
 altl (tap-hold 200 200 l ralt)   ;; tap: l      hold: right alt
 ksh (tap-hold 200 200 k rsft)   ;; tap: k      hold: right shift
 jctrl (tap-hold 200 200 j rctl)   ;; tap: j      hold: right ctrl
-spcmod (tap-hold 200 200 spc (layer-toggle arrows))   ;; tap: spc      hold: arrows
+spcmod (tap-hold 200 200 spc (layer-while-held arrows))   ;; tap: spc      hold: arrows
+fnmode (layer-while-held function-keys)
 nummode (layer-while-held numbers)
 symmode (layer-while-held symbols)
 tilde S-grv
@@ -38,6 +47,7 @@ rparen S-0
 )
 
 (deflayer qwerty
+  brdn brup mctl sls  dtn  dnd  prev pp   next mute vold volu @fnmode
   grv 1    2    3    4    5    6    7    8    9    0    -    =    bspc
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    \
   esc @amet    @salt    @dsh    @fctrl    g    h    @jctrl    @ksh    @altl    @semimet    '    ret
@@ -46,6 +56,7 @@ rparen S-0
 )
 
 (deflayer arrows
+  brdn brup mctl sls  dtn  dnd  prev pp   next mute vold volu @fnmode
   grv 1    2    3    4    5    6    7    8    9    0    -    =    bspc
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    \
   esc @amet    @salt    @dsh    @fctrl    g    left    down    up    right    @semimet    '    ret
@@ -54,6 +65,7 @@ rparen S-0
 )
 
 (deflayer numbers
+  brdn brup mctl sls  dtn  dnd  prev pp   next mute vold volu @fnmode
   grv 1    2    3    4    5    6    7    8    9    0    -    =    bspc
   tab  q    w    e    r    t    y    7    8    9    p    [    ]    \
   esc @amet    @salt    @dsh    @fctrl    g    h    4    5    6    @semimet    '    ret
@@ -63,9 +75,19 @@ rparen S-0
 
 
 (deflayer symbols
+  brdn brup mctl sls  dtn  dnd  prev pp   next mute vold volu @fnmode
   grv 1    2    3    4    5    6    7    8    9    0    -    =    bspc
   tab  @tilde    _    {    }    S-\    y    S-7    S-8    @lparen    +    [    ]    \
   esc  -    =    @lparen    @rparen    grv    h     S-4    S-5    S-6    -    '    ret
   lsft z    x    [    ]    b    n    S-1    S-2    S-3    /    rsft
   lctl @nummode bspc           @spcmod            ret @symmode rctl
+)
+
+(deflayer function-keys
+  f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 _
+  _  _  _  _  _  _  _  _  _  _  _   _   _  _
+  _  _  _  _  _  _  _  _  _  _  _   _   _  _
+  _  _  _  _  _  _  _  _  _  _  _   _   _
+  _  _  _  _  _  _  _  _  _  _  _   _
+  _  _  _           _           _  _  _
 )

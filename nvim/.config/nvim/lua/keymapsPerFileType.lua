@@ -1,4 +1,4 @@
-local setBufferKeymap = function(mode, keys, func, desc)
+	local setBufferKeymap = function(mode, keys, func, desc)
 	vim.api.nvim_buf_set_keymap(0, mode, keys, func, {
 		noremap = true,
 		desc = desc,
@@ -23,7 +23,34 @@ local keymaps_per_language = {
 			)
 		end,
 	},
+	{
+		languages = { "qf" },
+		setupKeymaps = function()
+			setBufferKeymap(
+				"n",
+				"dd",
+				[[:lua require('keymapsPerFileType').remove_qf_item()<CR>]],
+				"Remove item from quickfix list"
+			)
+		end,
+	},
 }
+
+local remove_qf_item = function()
+	local current_line = vim.fn.line(".")
+	local qflist = vim.fn.getqflist()
+	
+	if current_line > 0 and current_line <= #qflist then
+		table.remove(qflist, current_line)
+		vim.fn.setqflist(qflist, "r")
+		
+		if #qflist == 0 then
+			vim.cmd("close")
+		elseif current_line > #qflist then
+			vim.fn.setpos(".", { 0, #qflist, 0, 0 })
+		end
+	end
+end
 
 return {
 	setup = function()
@@ -34,4 +61,5 @@ return {
 			})
 		end
 	end,
+	remove_qf_item = remove_qf_item,
 }

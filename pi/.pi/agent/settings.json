@@ -1,0 +1,56 @@
+{
+  "lastChangelogVersion": "1.2.0",
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.1-sol",
+  "packages": [
+    "npm:pi-web-access",
+    "npm:pi-usage-bars",
+    "npm:pi-subagents",
+    "local/pi-packages/packages/pi-permission-system",
+    "local/pi-packages/packages/pi-permission-model-judge",
+    "npm:pi-blackhole",
+    "npm:@plannotator/pi-extension",
+    "npm:pi-mcp-adapter@2.33.0"
+  ],
+  "enableSkillCommands": true,
+  "defaultThinkingLevel": "medium",
+  "hideThinkingBlock": true,
+  "theme": "dark",
+  "subagents": {
+    "defaultModel": "openai-codex/gpt-6.1-sol",
+    "agentOverrides": {
+      "scout": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "xhigh"
+      },
+      "researcher": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "xhigh"
+      },
+      "planner": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "medium"
+      },
+      "worker": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "xhigh"
+      },
+      "reviewer": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "xhigh"
+      },
+      "context-builder": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "xhigh"
+      },
+      "delegate": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "xhigh"
+      },
+      "oracle": {
+        "model": "openai-codex/gpt-6.1-sol",
+        "thinking": "medium"
+      }
+    }
+  }
+}

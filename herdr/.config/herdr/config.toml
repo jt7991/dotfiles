@@ -1,0 +1,38 @@
+onboarding = false
+# herdr configuration
+
+[keys]
+
+# Prompt for a Finni branch/root and open it as a Herdr workspace.
+# Leave blank to use `fin ws`'s existing worktree picker.
+[[keys.command]]
+key = "prefix+alt+w"
+type = "pane"
+command = "printf 'Finni branch/root (blank = picker): '; IFS= read -r target; if [ -n \"$target\" ]; then /Users/jacobtraunero/bin/fin ws \"$target\"; else /Users/jacobtraunero/bin/fin ws; fi"
+
+[[keys.command]]
+key = "prefix+f"
+type = "shell"
+command = "herdr plugin action invoke open-file-viewer --plugin herdr-file-viewer"
+
+[[keys.command]]
+key = "prefix+shift+f"
+type = "shell"
+command = "herdr plugin action invoke open-file-viewer-tab --plugin herdr-file-viewer"
+
+[theme]
+name = "tokyo-night"
+auto_switch = false
+
+[experimental]
+kitty_graphics = true
+pane_history = true
+
+[ui.toast]
+delivery = "herdr"
+
+[ui.toast.herdr]
+position = "top-right"
+
+[ui.sound]
+enabled = false

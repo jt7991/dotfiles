@@ -1,0 +1,166 @@
+# This is a demo config to showcase some of the most important commands.
+# It is meant to be changed and configured, as it is intentionally kept sparse.
+# For a (much) more advanced configuration example see my dotfiles:
+# https://github.com/FelixKratz/dotfiles
+
+PLUGIN_DIR="$CONFIG_DIR/plugins"
+
+##### Bar Appearance #####
+# Configuring the general appearance of the bar.
+# These are only some of the options available. For all options see:
+# https://felixkratz.github.io/SketchyBar/config/bar
+# If you are looking for other colors, see the color picker:
+# https://felixkratz.github.io/SketchyBar/config/tricks#color-picker
+
+sketchybar --bar position=top height=40 blur_radius=30 color=0xe61a1b26
+
+##### Changing Defaults #####
+# We now change some default values, which are applied to all further items.
+# For a full list of all available item properties see:
+# https://felixkratz.github.io/SketchyBar/config/items
+
+FONT="Hack Nerd Font"
+default=(
+  padding_left=5
+  padding_right=5
+  icon.font="Hack Nerd Font:Bold:17.0"
+  label.font="Hack Nerd Font:Bold:14.0"
+  icon.color=0xffc0caf5
+  label.color=0xffc0caf5
+  icon.padding_left=4
+  icon.padding_right=4
+  label.padding_left=4
+  label.padding_right=4
+  background.border_color=0xff7aa2f7
+)
+sketchybar --default "${default[@]}"
+
+##### Adding Mission Control Space Indicators #####
+# Let's add some mission control spaces:
+# https://felixkratz.github.io/SketchyBar/config/components#space----associate-mission-control-spaces-with-an-item
+# to indicate active and available mission control spaces.
+
+SPACE_ICONS=("" "" "" "" "5" "6" "7" "8" "9" "10")
+for i in "${!SPACE_ICONS[@]}"
+do
+  sid="$(($i+1))"
+  space=(
+    space="$sid"
+    icon="${SPACE_ICONS[i]}"
+    icon.padding_left=7
+    icon.padding_right=7
+    icon.color=0xffa9b1d6
+    icon.highlight_color=0xff16161e
+    background.color=0xff7aa2f7
+    background.corner_radius=5
+    background.height=25
+    label.drawing=off
+    script="$PLUGIN_DIR/space.sh"
+    click_script="yabai -m space --focus $sid"
+  )
+  if [ "$sid" -le 4 ]; then
+    space+=(label="$sid" label.drawing=on label.font="$FONT:Bold:11.0"
+            label.padding_left=0 label.padding_right=5
+            label.color=0xffa9b1d6 label.highlight_color=0xff16161e)
+  fi
+  sketchybar --add space space."$sid" left --set space."$sid" "${space[@]}"
+done
+
+##### Adding Left Items #####
+# We add some regular items to the left side of the bar, where
+# only the properties deviating from the current defaults need to be set
+
+sketchybar --add item codex_usage right \
+           --set codex_usage padding_left=15 icon.drawing=on icon="" icon.width=20 label.color=0xffbb9af7 \
+           icon.background.drawing=on icon.background.image="$CONFIG_DIR/assets/openai.png" \
+           icon.background.image.scale=0.14 label="loading" \
+           update_freq=300 script="/usr/bin/python3 \"$PLUGIN_DIR/codex_usage.py\"" \
+           click_script="/usr/bin/python3 \"$PLUGIN_DIR/ai_usage.py\" --toggle" \
+           popup.align=right popup.height=38 popup.background.color=0xff1a1b26 \
+           popup.background.border_color=0xff414868 popup.background.border_width=1 \
+           popup.background.corner_radius=8 \
+           --subscribe codex_usage system_woke mouse.exited.global
+
+popup_row=(icon.font="$FONT:Bold:13.0" icon.width=115
+           label.font="$FONT:Regular:13.0" label.width=190 label.align=right
+           padding_left=12 padding_right=12)
+sketchybar --add item ai_usage.codex popup.codex_usage \
+           --set ai_usage.codex "${popup_row[@]}" icon="Codex" icon.color=0xffbb9af7 label="Loading…" \
+           --add slider ai_usage.weekly popup.codex_usage 90 \
+           --set ai_usage.weekly "${popup_row[@]}" icon="Weekly" icon.width=75 icon.padding_left=20 \
+           icon.color=0xffc0caf5 label="Loading…" label.width=140 \
+           slider.highlight_color=0xffbb9af7 slider.knob.drawing=off \
+           slider.background.color=0xff414868 slider.background.height=6 \
+           slider.background.corner_radius=3 \
+           --add item ai_usage.reset popup.codex_usage \
+           --set ai_usage.reset "${popup_row[@]}" icon="Resets" icon.padding_left=20 label="Loading…" \
+           icon.color=0xffa9b1d6 label.color=0xffa9b1d6 \
+           --add item ai_usage.full_resets popup.codex_usage \
+           --set ai_usage.full_resets "${popup_row[@]}" icon="Full resets" icon.padding_left=20 label="Loading…" \
+           click_script="/usr/bin/open https://chatgpt.com/settings/usage" \
+           icon.color=0xffa9b1d6 label.color=0xffa9b1d6 \
+           --add item ai_usage.gemini popup.codex_usage \
+           --set ai_usage.gemini "${popup_row[@]}" icon="Gemini" icon.color=0xff7aa2f7 label="Loading…" \
+           click_script="/usr/bin/python3 \"$PLUGIN_DIR/gemini_usage.py\""
+
+# Antigravity quota rows: Gemini group and Claude/GPT group, 5-hour and weekly.
+quota_row=("${popup_row[@]}" icon.width=95 icon.padding_left=20 icon.color=0xffc0caf5
+           label="Loading…" label.width=140 slider.knob.drawing=off
+           slider.background.color=0xff414868 slider.background.height=6
+           slider.background.corner_radius=3)
+for row in "gemini_5h:Gemini 5h:0xff7aa2f7" "gemini_weekly:Gemini wk:0xff7aa2f7" \
+           "claude_5h:Claude 5h:0xffff9e64" "claude_weekly:Claude wk:0xffff9e64"; do
+  IFS=: read -r id title color <<< "$row"
+  sketchybar --add slider "ai_usage.$id" popup.codex_usage 90 \
+             --set "ai_usage.$id" "${quota_row[@]}" icon="$title" slider.highlight_color="$color"
+done
+
+sketchybar --add item ai_usage.elevenlabs popup.codex_usage \
+           --set ai_usage.elevenlabs "${popup_row[@]}" icon="ElevenLabs" icon.color=0xff7dcfff label="Click to load"
+
+##### Adding Right Items #####
+# In the same way as the left items we can add items to the right side.
+# Additional position (e.g. center) are available, see:
+# https://felixkratz.github.io/SketchyBar/config/items#adding-items-to-sketchybar
+
+# Some items refresh on a fixed cycle, e.g. the clock runs its script once
+# every 10s. Other items respond to events they subscribe to, e.g. the
+# volume.sh script is only executed once an actual change in system audio
+# volume is registered. More info about the event system can be found here:
+# https://felixkratz.github.io/SketchyBar/config/events
+
+sketchybar --add item clock right \
+           --set clock update_freq=10 icon=  script="$PLUGIN_DIR/clock.sh" \
+           --add item weather right \
+           --set weather icon.drawing=on icon=󰖕 icon.color=0xff7dcfff label="loading" \
+           update_freq=900 script="/usr/bin/python3 \"$PLUGIN_DIR/weather.py\"" \
+           --subscribe weather system_woke \
+           --add item next_event e \
+           --set next_event icon=󰃭 icon.color=0xffbb9af7 label="loading" label.font="$FONT:Bold:12.0" \
+           update_freq=60 script="/bin/sh \"$PLUGIN_DIR/calendar.sh\"" \
+           click_script="/bin/sh \"$PLUGIN_DIR/calendar.sh\" --open" \
+           --subscribe next_event system_woke \
+           --add item battery right \
+           --set battery update_freq=120 script="$PLUGIN_DIR/battery.sh" \
+           --subscribe battery system_woke power_source_change
+
+media=(
+  script="$PLUGIN_DIR/media.sh"
+  updates=on
+  background.color=0xff24283b
+  background.corner_radius=10
+  label.padding_left=10
+  label.padding_right=15
+  background.border_width=3
+)
+
+sketchybar --add item media left \
+           --set media "${media[@]}" \
+           --subscribe media media_change
+
+source "$HOME/.config/sketchybar/plugins/stats.sh"
+sketchybar --move codex_usage before cpu.percent
+sketchybar --hotload true
+##### Force all scripts to run the first time (never do this in a script) #####
+
+sketchybar --update

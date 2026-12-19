@@ -1,0 +1,3 @@
+interface:
+  display_name: "Test Checkpoint"
+  short_description: "Discard draft tests and ask about high-impact coverage"

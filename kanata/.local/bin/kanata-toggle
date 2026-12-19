@@ -1,0 +1,14 @@
+#!/bin/sh
+
+set -e
+
+label="system/com.jtroo.kanata"
+plist="/Library/LaunchDaemons/com.jtroo.kanata.plist"
+
+if launchctl print "$label" >/dev/null 2>&1; then
+  sudo launchctl bootout system "$plist"
+  echo "Kanata off"
+else
+  sudo launchctl bootstrap system "$plist"
+  echo "Kanata on (built-in keyboard only)"
+fi

@@ -1,0 +1,31 @@
+#!/bin/bash
+set -euo pipefail
+
+die() { printf 'kms: %s\n' "$*" >&2; exit 1; }
+
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+  printf '%s\n' 'Usage: kms' 'Remove the current linked Git worktree, then close the current Herdr workspace.' 'Refuses main checkouts, dirty/locked worktrees, and non-Herdr terminals. Keeps the branch.'
+  exit 0
+fi
+[[ $# == 0 ]] || die 'unexpected arguments; use kms --help'
+[[ -n "${HERDR_WORKSPACE_ID:-}" ]] || die 'not in a Herdr workspace'
+command -v herdr >/dev/null || die 'herdr is not on PATH'
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || die 'not in a Git worktree'
+git_dir=$(git rev-parse --absolute-git-dir)
+common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+[[ "$git_dir" != "$common_dir" ]] || die 'refusing to remove the main checkout'
+[[ -z "$(git status --porcelain --untracked-files=all)" ]] || die 'WARNING: worktree has uncommitted changes or untracked files. Nothing deleted; workspace left open. Commit or stash your changes (including untracked files) before running kms again.'
+herdr workspace get "$HERDR_WORKSPACE_ID" >/dev/null
+
+# Leave the directory before deleting it. Close Herdr last: it may kill this process.
+cd /
+source_root=${FIN_SOURCE_ROOT:-$HOME/finni}
+if [[ -x "$HOME/bin/fin" && -d "$source_root" ]] &&
+   [[ "$(git -C "$source_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" == "$common_dir" ]]; then
+  "$HOME/bin/fin" rm "$root"
+else
+  git --git-dir="$common_dir" worktree remove -- "$root"
+fi
+printf 'Removed worktree: %s (branch kept)\n' "$root"
+herdr workspace close "$HERDR_WORKSPACE_ID"

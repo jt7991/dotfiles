@@ -1,0 +1,4 @@
+#!/bin/sh
+# finni-studio-local-install v1
+# install: "/Users/jacobtraunero/.local/share/finni-studio"
+exec '/Users/jacobtraunero/.nvm/versions/node/v22.22.2/bin/node' -- '/Users/jacobtraunero/.local/share/finni-studio/bin/dev.mjs' "$@"

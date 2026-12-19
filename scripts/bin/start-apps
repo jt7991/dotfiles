@@ -1,0 +1,7 @@
+#!/bin/bash
+yabai -m space --focus 3
+kitty --single-instance -d $HOME/finni/packages/backend bash -c 'ENV=local pnpm run start:local-prod'
+kitty --single-instance -d $HOME/finni/packages/shared pnpm run build:watch
+kitty --single-instance -d $HOME/finni/packages/mission-control pnpm run start:local
+kitty --single-instance -d $HOME/finni/packages/fotivity pnpm run local
+kitty --single-instance -d $HOME/finni/packages/den pnpm run local

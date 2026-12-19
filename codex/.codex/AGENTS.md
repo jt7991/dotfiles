@@ -1,0 +1,1 @@
+../../scripts/.local/share/finni-agent-setup/AGENTS.md

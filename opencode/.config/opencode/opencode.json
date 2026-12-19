@@ -1,0 +1,30 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "build",
+  "instructions": [
+    "~/.config/opencode/instructions/CODE_STYLE.md",
+    "~/.config/opencode/instructions/FINNI_REPO_ROUTING.md",
+    "~/.config/opencode/instructions/OPENCODE_PREFERENCES.md"
+  ],
+  "lsp": {
+    "typescript": {
+      "disabled": true
+    }
+  },
+  "mcp": {
+    "playwright": {
+      "type": "local",
+      "command": ["npx", "@playwright/mcp@latest"],
+      "enabled": true,
+      "timeout": 30000
+    }
+  },
+  "permission": {
+    "read": {
+      "~/.config/opencode/get-shit-done/*": "allow"
+    },
+    "external_directory": {
+      "~/.config/opencode/get-shit-done/*": "allow"
+    }
+  }
+}

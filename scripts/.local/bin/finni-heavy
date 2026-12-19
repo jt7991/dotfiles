@@ -1,0 +1,53 @@
+#!/bin/sh
+# One heavy Finni command at a time across this user's agents and worktrees.
+set -eu
+
+# 20 GB in df's KiB units; use decimal GB consistently in the user-facing limit.
+minimum_free_kib=19531250
+state_dir="$HOME/.local/state/finni-agent-setup"
+
+case "${1:-}" in
+  -h|--help|"")
+    cat <<'USAGE'
+Usage: finni-heavy COMMAND [ARG...]
+       finni-heavy --status
+
+Runs one heavy build/typecheck at a time across all worktrees using this helper.
+Refuses to start below 20 GB of available disk space. A busy lock fails fast.
+The command must still limit its own parallelism; use package-scoped checks.
+Example:
+  finni-heavy env NODE_OPTIONS=--max_old_space_size=8192 pnpm exec nx run backend:typecheck
+USAGE
+    exit 0
+    ;;
+esac
+
+available_kib=''
+for disk_path in "$HOME" "$PWD"; do
+  disk_available_kib=$(/bin/df -Pk "$disk_path" | /usr/bin/awk 'NR == 2 { print $4 }')
+  case "$disk_available_kib" in
+    ''|*[!0-9]*)
+      printf 'finni-heavy: could not determine available disk space for %s; command was not started.\n' "$disk_path" >&2
+      exit 1
+      ;;
+  esac
+  if [ -z "$available_kib" ] || [ "$disk_available_kib" -lt "$available_kib" ]; then
+    available_kib="$disk_available_kib"
+  fi
+done
+
+available_gb=$(/usr/bin/awk -v available="$available_kib" 'BEGIN { printf "%.1f", available * 1024 / 1000000000 }')
+if [ "${1:-}" = '--status' ]; then
+  printf 'Available disk (minimum across startup/build volumes): %s GB; minimum to start: 20 GB\n' "$available_gb"
+  printf 'Shared lock: %s/heavy.lock\n' "$state_dir"
+  exit 0
+fi
+
+if [ "$available_kib" -lt "$minimum_free_kib" ]; then
+  printf 'finni-heavy: only %s GB free; free at least 20 GB before starting heavy work. Command was not started.\n' "$available_gb" >&2
+  exit 75
+fi
+
+mkdir -p "$state_dir"
+# Keep the lock inode so another worktree cannot acquire a replacement inode.
+exec /usr/bin/lockf -k -t 0 "$state_dir/heavy.lock" "$@"

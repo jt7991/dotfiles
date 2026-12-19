@@ -1,0 +1,1 @@
+.config/opencode/instructions/CODE_STYLE.md

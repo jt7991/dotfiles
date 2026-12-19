@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.jacobtraunero.codex-auto-reset</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/jacobtraunero/.local/share/codex-auto-reset/codex_auto_reset.py</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/jacobtraunero/Library/Logs/codex-auto-reset.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/jacobtraunero/Library/Logs/codex-auto-reset.error.log</string>
+</dict>
+</plist>

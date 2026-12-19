@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.jacobtraunero.t3code-server</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/jacobtraunero/.nvm/versions/node/v22.22.2/bin/t3</string>
+    <string>serve</string>
+    <string>--host</string>
+    <string>100.78.112.6</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/Users/jacobtraunero</string>
+    <key>PATH</key>
+    <string>/Users/jacobtraunero/.nvm/versions/node/v22.22.2/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/jacobtraunero</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/jacobtraunero/.t3/logs/launch-agent.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/jacobtraunero/.t3/logs/launch-agent-error.log</string>
+</dict>
+</plist>

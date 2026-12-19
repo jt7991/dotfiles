@@ -1,0 +1,6 @@
+interface:
+  display_name: "Finni On-call Monitor"
+  short_description: "Read-only Slack and Pylon intake for Finni rotations"
+  default_prompt: "Use $finni-oncall-monitor to resume my local read-only intake monitor for this on-call rotation."
+policy:
+  allow_implicit_invocation: false

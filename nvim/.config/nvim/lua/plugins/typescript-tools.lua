@@ -1,5 +1,6 @@
 return {
   "pmizio/typescript-tools.nvim",
+  enabled = false, -- TS7 is configured in lsp.lua.
   dependencies = { "nvim-lua/plenary.nvim", "neovim/nvim-lspconfig" },
   ft = { "typescript", "typescriptreact", "javascript", "javascriptreact" },
   config = function()

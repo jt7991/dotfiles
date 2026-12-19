@@ -218,8 +218,48 @@ vim.api.nvim_create_user_command("LoveWatch", function()
   open_love_term({ project_dir .. "/dev-love-watch.sh", project_dir })
 end, {})
 
+local function smart_window_navigation(direction)
+  local yabai_directions = {
+    h = "west",
+    j = "south",
+    k = "north",
+    l = "east",
+  }
+
+  local current_win = vim.api.nvim_get_current_win()
+
+  vim.cmd("wincmd " .. direction)
+
+  local new_win = vim.api.nvim_get_current_win()
+
+  if current_win == new_win then
+    local yabai_dir = yabai_directions[direction]
+    vim.fn.system({ "yabai", "-m", "window", "--focus", yabai_dir })
+  end
+end
+
+vim.keymap.set("n", "<A-h>", function()
+  smart_window_navigation("h")
+end, { desc = "Navigate left or focus Yabai window west" })
+
+vim.keymap.set("n", "<A-j>", function()
+  smart_window_navigation("j")
+end, { desc = "Navigate down or focus Yabai window south" })
+
+vim.keymap.set("n", "<A-k>", function()
+  smart_window_navigation("k")
+end, { desc = "Navigate up or focus Yabai window north" })
+
+vim.keymap.set("n", "<A-l>", function()
+  smart_window_navigation("l")
+end, { desc = "Navigate right or focus Yabai window east" })
+
+vim.keymap.set("n", "<C-A-j>", "<cmd>cn<CR>", { desc = "Quickfix move down", noremap = true })
+vim.keymap.set("n", "<C-A-k>", "<cmd>cp<CR>", { desc = "Quickfix move up", noremap = true })
+
 require("keymapsPerFileType").setup()
 require("biome").setup()
+require("ticketDiff").setup()
 -- vim.keymap.set(
 --   "n",
 --   "<leader>lg",
